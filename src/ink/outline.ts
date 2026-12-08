@@ -1,12 +1,35 @@
 import { getStroke } from 'perfect-freehand';
-import { POINT_STRIDE, type ID, type Stroke } from '../model/types';
+import { POINT_STRIDE, strokeBBox, type BBox, type ID, type Stroke } from '../model/types';
 import { toFreehandOptions } from './pens';
 
 export function strokeOutline(stroke: Stroke, last = true): number[][] {
   const pts: number[][] = [];
   const src = stroke.points;
   for (let i = 0; i < src.length; i += POINT_STRIDE) pts.push([src[i]!, src[i + 1]!, src[i + 2]!]);
-  return getStroke(pts, toFreehandOptions(stroke.pen, stroke.size, last));
+  const opts = toFreehandOptions(stroke.pen, stroke.size, last);
+  if (pts.length <= 2) {
+    // a tap: tapers would shrink it to nothing, so draw a round dot at full size
+    opts.start = { taper: 0, cap: true };
+    opts.end = { taper: 0, cap: true };
+  }
+  return getStroke(pts, opts);
+}
+
+/** Bounds of the rendered ink (outline points plus a pixel of anti-aliasing), in page units. */
+export function inkBBox(stroke: Stroke): BBox {
+  const o = cachedOutline(stroke);
+  if (o.length === 0) return strokeBBox(stroke.points, stroke.size);
+  let x0 = Infinity,
+    y0 = Infinity,
+    x1 = -Infinity,
+    y1 = -Infinity;
+  for (const [x, y] of o) {
+    if (x! < x0) x0 = x!;
+    if (y! < y0) y0 = y!;
+    if (x! > x1) x1 = x!;
+    if (y! > y1) y1 = y!;
+  }
+  return [x0 - 1, y0 - 1, x1 + 1, y1 + 1];
 }
 
 const CACHE_LIMIT = 5000;

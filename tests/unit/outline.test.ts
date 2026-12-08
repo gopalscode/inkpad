@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cachedOutline, strokeOutline } from '../../src/ink/outline';
+import { cachedOutline, inkBBox, strokeOutline } from '../../src/ink/outline';
 import { PEN_PRESETS } from '../../src/ink/pens';
 import { strokeBBox, type PenKind, type Stroke } from '../../src/model/types';
 
@@ -73,5 +73,36 @@ describe('PEN_PRESETS', () => {
       expect(p.sizes).toHaveLength(5);
       expect([...p.sizes].sort((a, b) => a - b)).toEqual(p.sizes);
     }
+  });
+});
+
+describe('inkBBox', () => {
+  it('contains every outline point, even at full pressure on the widest pens', () => {
+    for (const pen of ['ballpoint', 'fountain', 'brush', 'mono'] as const) {
+      const s = ramp(pen, 101, `bb-${pen}`);
+      const b = inkBBox(s);
+      for (const [x, y] of strokeOutline(s)) {
+        expect(x).toBeGreaterThanOrEqual(b[0]);
+        expect(y).toBeGreaterThanOrEqual(b[1]);
+        expect(x).toBeLessThanOrEqual(b[2]);
+        expect(y).toBeLessThanOrEqual(b[3]);
+      }
+    }
+  });
+
+  it('contains a dot', () => {
+    const s = ramp('ballpoint', 1, 'bb-dot');
+    const b = inkBBox(s);
+    for (const [x, y] of strokeOutline(s)) {
+      expect(x! >= b[0] && x! <= b[2] && y! >= b[1] && y! <= b[3]).toBe(true);
+    }
+  });
+});
+
+describe('brush dot', () => {
+  it('a one-point brush stroke is a dot about as wide as the brush', () => {
+    const s = ramp('brush', 1, 'brush-dot');
+    const xs = strokeOutline(s).map((p) => p[0]!);
+    expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(s.size * 0.5);
   });
 });
