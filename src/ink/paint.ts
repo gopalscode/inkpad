@@ -34,6 +34,8 @@ export function paintElements(ctx: Ctx, elements: Element[], dark: boolean): voi
 
 /** Paint one item. Outlines are traced in page space so a stretched box keeps an even line. */
 export function paintItem(ctx: Ctx, item: Item, dark: boolean): void {
+  // a see-through stroke painted just before must not fade the item
+  ctx.globalAlpha = 1;
   if (item.kind === 'text') return paintText(ctx, item, dark);
   if (item.kind === 'table') return paintTable(ctx, item, dark);
   const d = item.data;

@@ -99,6 +99,7 @@ export function mountTextEditor(editor: Editor): () => void {
     s.transform = `matrix(${a}, ${b}, ${c}, ${d}, ${e}, ${f}) translate(${x}px, ${y}px)`;
   }
 
+  editor.textClose = close;
   editor.textHandler = (target) => {
     close();
     const area = document.createElement('textarea');
@@ -155,6 +156,7 @@ export function mountTextEditor(editor: Editor): () => void {
   return () => {
     close();
     editor.textHandler = null;
+    editor.textClose = null;
     removeEventListener('pagehide', flush);
     document.removeEventListener('visibilitychange', onVisibility);
   };

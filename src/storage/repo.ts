@@ -1,3 +1,4 @@
+import { isValidItem } from '../items/validate';
 import { ulid } from '../model/ulid';
 import type { Command, ID, Stroke, ViewState } from '../model/types';
 import { isItem, type Element, type Item } from '../items/types';
@@ -108,7 +109,10 @@ export class PageRepo {
   }
 
   async loadItems(pageId: ID): Promise<Item[]> {
-    return this.conn.getAllFromIndex('items', 'pageId', pageId);
+    const all: unknown[] = await this.conn.getAllFromIndex('items', 'pageId', pageId);
+    const items = all.filter(isValidItem);
+    if (items.length < all.length) console.warn(`Skipped ${all.length - items.length} damaged item(s)`);
+    return items;
   }
 
   async loadHistory(pageId: ID): Promise<PersistedHistory> {

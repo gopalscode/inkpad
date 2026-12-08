@@ -33,6 +33,14 @@ describe('suppressSystemGestures', () => {
     },
   );
 
+  it('lets a text box typed into on the drawing surface get its own touches', () => {
+    const area = document.createElement('textarea');
+    stage.append(area);
+    expect(fire(area, 'touchstart')).toBe(false);
+    expect(fire(area, 'touchend')).toBe(false);
+    expect(fire(area, 'dblclick')).toBe(false);
+  });
+
   it('cancels Safari pinch-zoom of the page anywhere', () => {
     expect(fire(document, 'gesturestart')).toBe(true);
   });

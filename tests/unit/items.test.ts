@@ -147,4 +147,41 @@ describe('painting elements', () => {
     // highlighter (fill), then the box (stroke, z 5), then the pen (fill, z 7)
     expect(calls).toEqual(['fill', 'stroke', 'fill']);
   });
+
+  it('text painted after a see-through highlighter is drawn fully opaque', () => {
+    const alphas: number[] = [];
+    const ctx = {
+      globalAlpha: 1,
+      fillStyle: '',
+      font: '',
+      textBaseline: '',
+      textAlign: '',
+      fill() {},
+      save() {},
+      restore() {},
+      transform() {},
+      fillText() {
+        alphas.push(ctx.globalAlpha);
+      },
+      measureText: () => ({ width: 10 }),
+    };
+    const hl = { ...hline('h'), tool: 'highlighter' as const, opacity: 0.35, z: 1 };
+    const note = {
+      ...rect('t'),
+      kind: 'text' as const,
+      z: 2,
+      data: {
+        text: 'two pointers',
+        font: 'sans' as const,
+        size: 16,
+        color: '#1d1b19',
+        bold: false,
+        italic: false,
+        code: false,
+      },
+    };
+    paintElements(ctx as unknown as CanvasRenderingContext2D, [note, hl], false);
+    expect(alphas.length).toBeGreaterThan(0);
+    expect(alphas.every((a) => a === 1)).toBe(true);
+  });
 });

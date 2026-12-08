@@ -253,6 +253,37 @@ test('Insert, Text: tap, type, put the keyboard away, and it is saved', async ({
   await expect(page.getByRole('textbox', { name: 'Text' })).toHaveValue('Two pointers');
 });
 
+test('a Pencil press on the page while typing puts the text box away and keeps its text', async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  const box = page.getByRole('textbox', { name: 'Text' });
+  await page.keyboard.type('Sliding window');
+  await drawPen(page, line(500, 500, 600, 520, 10));
+  await expect(box).toBeHidden();
+  const items = await hook(page, (h) => h.items());
+  expect((items[0] as unknown as Data).data.text).toBe('Sliding window');
+});
+
+test('undo while typing puts the box away first, and redo brings the text back', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  const box = page.getByRole('textbox', { name: 'Text' });
+  await page.keyboard.type('abc');
+  await page.waitForTimeout(700); // saved after the typing pause
+  await hook(page, (h) => h.undo());
+  await expect(box).toBeHidden();
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+  await page.locator('.tb-btn[aria-label="Redo"]').click();
+  const items = await hook(page, (h) => h.items());
+  expect((items[0] as unknown as Data).data.text).toBe('abc');
+});
+
 test('a new text box left empty adds nothing', async ({ page }) => {
   await open(page);
   await page.getByRole('button', { name: 'Insert' }).click();

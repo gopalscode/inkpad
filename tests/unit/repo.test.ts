@@ -92,6 +92,25 @@ describe('PageRepo', () => {
     expect(statuses.at(-1)).toBe('saved');
   });
 
+  it('loadItems drops damaged item records instead of failing to open the page', async () => {
+    const { pageId } = await repo.ensureDefaultNotebook();
+    const good = { ...rect('good'), pageId };
+    const noBox = { ...rect('nobox'), pageId, bbox: undefined };
+    const badKind = { ...rect('kind'), pageId, kind: 'video' };
+    const badMatrix = { ...rect('matrix'), pageId, transform: [1, 0, 0, 1, Number.NaN, 0] };
+    const noData = { ...rect('data'), pageId, data: null };
+    const badCells = {
+      ...rect('cells'),
+      pageId,
+      kind: 'table',
+      data: { cols: [80], rows: [30], cells: 'oops', color: '#111', size: 16 },
+    };
+    const tx = db.transaction('items', 'readwrite');
+    for (const r of [good, noBox, badKind, badMatrix, noData, badCells]) await tx.store.put(r as never);
+    await tx.done;
+    expect((await repo.loadItems(pageId)).map((i) => i.id)).toEqual(['good']);
+  });
+
   it('persists history with its cursor in the same write', async () => {
     const { pageId } = await repo.ensureDefaultNotebook();
     const s = { ...stroke('s1'), pageId };

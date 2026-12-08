@@ -169,6 +169,8 @@ export class Editor {
   readonly viewVersion = signal(0);
   /** Set by the text editor: opens it on a text box or a table cell. A draft is not on the page yet. */
   textHandler: ((target: EditTarget) => void) | null = null;
+  /** Saves and puts away an open text box; set by the text editor. */
+  textClose: (() => void) | null = null;
   readonly paper: Signal<PaperSpec>;
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
@@ -335,12 +337,14 @@ export class Editor {
   }
 
   undo(): boolean {
+    this.textClose?.();
     const cmd = this.history.undo();
     if (cmd) this.applyCommand(cmd);
     return cmd !== undefined && cmd !== null;
   }
 
   redo(): void {
+    this.textClose?.();
     const cmd = this.history.redo();
     if (cmd) this.applyCommand(cmd);
   }
@@ -370,6 +374,7 @@ export class Editor {
   }
 
   private strokeStart(s: Sample): void {
+    this.textClose?.();
     if (this.placing.peek()) return this.placeStart(s);
     if (this.colDragStart(s)) return;
     if (this.sel) {
@@ -691,6 +696,7 @@ export class Editor {
 
   /** A one-finger tap: places what is armed, or opens the text box or table cell under it. */
   private tapAt(clientX: number, clientY: number): void {
+    this.textClose?.();
     const r = this.layers.live.getBoundingClientRect();
     const [x, y] = screenToPage(this.view, clientX - r.left, clientY - r.top);
     if (this.placing.peek()) return this.placeAt(x, y);

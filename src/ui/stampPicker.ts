@@ -5,7 +5,7 @@ import { STAMPS, stampById } from '../stamps/library';
 import { el } from './controls';
 import { closePopover } from './popover';
 
-const PREVIEW_W = 64;
+const PREVIEW_W = 56;
 const PREVIEW_H = 44;
 const GROUPS: StampDef['group'][] = ['Basic', 'DSA', 'Flowchart', 'Other'];
 
