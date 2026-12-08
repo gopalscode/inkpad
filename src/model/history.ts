@@ -1,3 +1,4 @@
+import { invertMatrix } from './matrix';
 import type { Command, Stroke } from './types';
 
 export function invert(cmd: Command): Command {
@@ -8,6 +9,10 @@ export function invert(cmd: Command): Command {
       return { type: 'add', strokes: cmd.strokes };
     case 'replace':
       return { type: 'replace', removed: cmd.added, added: cmd.removed };
+    case 'transform':
+      return { type: 'transform', ids: cmd.ids, matrix: invertMatrix(cmd.matrix) };
+    case 'style':
+      return { type: 'style', ids: cmd.ids, before: cmd.after, after: cmd.before };
   }
 }
 
@@ -19,10 +24,20 @@ function strokesBytes(strokes: Stroke[]): number {
   return n;
 }
 
+const ID_BYTES = 40;
+const PATCH_BYTES = 48;
+
 export function commandBytes(cmd: Command): number {
-  return cmd.type === 'replace'
-    ? strokesBytes(cmd.removed) + strokesBytes(cmd.added)
-    : strokesBytes(cmd.strokes);
+  switch (cmd.type) {
+    case 'replace':
+      return strokesBytes(cmd.removed) + strokesBytes(cmd.added);
+    case 'transform':
+      return cmd.ids.length * ID_BYTES + 64;
+    case 'style':
+      return cmd.ids.length * (ID_BYTES + 2 * PATCH_BYTES);
+    default:
+      return strokesBytes(cmd.strokes);
+  }
 }
 
 /** Linear undo stack. entries[0..cursor) are done; entries[cursor..] are redoable. */

@@ -248,3 +248,21 @@ describe('tool settings', () => {
     await expect(repo.loadTools()).resolves.toBeNull();
   });
 });
+
+describe('transform and style saves', () => {
+  it('write the resulting strokes, so replaying a save never moves a stroke twice', async () => {
+    const s = stroke('t1', 1);
+    repo.apply('p1', { type: 'add', strokes: [s] }, { entries: [], cursor: 0 });
+    const moved = { ...s, points: new Float32Array([50, 50, 0.5, 0]) };
+    const cmd = {
+      type: 'transform' as const,
+      ids: [s.id],
+      matrix: [1, 0, 0, 1, 50, 50] as [number, number, number, number, number, number],
+    };
+    repo.apply('p1', cmd, { entries: [cmd], cursor: 1 }, [moved]);
+    repo.apply('p1', cmd, { entries: [cmd], cursor: 1 }, [moved]); // a replay
+    await repo.flush();
+    const [stored] = await repo.loadStrokes('p1');
+    expect(Array.from(stored!.points)).toEqual([50, 50, 0.5, 0]);
+  });
+});

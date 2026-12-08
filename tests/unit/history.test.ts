@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { History, invert } from '../../src/model/history';
+import { commandBytes, History, invert } from '../../src/model/history';
 import { strokeBBox, type Command, type Stroke } from '../../src/model/types';
 
 function stroke(id: string, nPoints = 4): Stroke {
@@ -94,5 +94,35 @@ describe('strokeBBox', () => {
   it('pads the point extent by half the size', () => {
     const pts = new Float32Array([0, 0, 0.5, 0, 10, 20, 0.5, 16]);
     expect(strokeBBox(pts, 4)).toEqual([-2, -2, 12, 22]);
+  });
+});
+
+describe('transform and style commands', () => {
+  it('a transform inverts to the inverse matrix over the same strokes', () => {
+    const inv = invert({ type: 'transform', ids: ['a', 'b'], matrix: [2, 0, 0, 2, 10, 0] });
+    expect(inv.type).toBe('transform');
+    if (inv.type !== 'transform') return;
+    expect(inv.ids).toEqual(['a', 'b']);
+    inv.matrix.forEach((v, i) => expect(v).toBeCloseTo([0.5, 0, 0, 0.5, -5, 0][i]!));
+  });
+
+  it('a style command inverts by swapping before and after', () => {
+    const cmd: Command = {
+      type: 'style',
+      ids: ['a'],
+      before: [{ color: '#000000' }],
+      after: [{ color: '#d14b3c' }],
+    };
+    expect(invert(cmd)).toEqual({
+      type: 'style',
+      ids: ['a'],
+      before: [{ color: '#d14b3c' }],
+      after: [{ color: '#000000' }],
+    });
+  });
+
+  it('moving 2,000 strokes costs a few dozen KB of history, not copies of the strokes', () => {
+    const ids = Array.from({ length: 2000 }, (_, i) => `01J${String(i).padStart(23, '0')}`);
+    expect(commandBytes({ type: 'transform', ids, matrix: [1, 0, 0, 1, 5, 5] })).toBeLessThan(100_000);
   });
 });

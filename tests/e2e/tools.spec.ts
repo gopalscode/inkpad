@@ -115,3 +115,57 @@ test('with "return to previous tool" on, the eraser hands back the pen after one
   await drawPen(page, line(100, 100, 120, 100, 3));
   expect(await hook(page, (h) => h.tool())).toBe('fountain');
 });
+
+const box = (x0: number, y0: number, x1: number, y1: number) => [
+  ...line(x0, y0, x1, y0, 8),
+  ...line(x1, y0, x1, y1, 8),
+  ...line(x1, y1, x0, y1, 8),
+  ...line(x0, y1, x0, y0, 8),
+];
+const firstX = (page: Page) => hook(page, (h) => h.strokes()[0]!.points[0]);
+
+test('lasso a stroke, drag it, and one undo puts it back', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 20));
+  await hook(page, (h) => h.setTool('lasso'));
+  await drawPen(page, box(80, 170, 320, 230));
+  expect(await hook(page, (h) => h.selectionCount())).toBe(1);
+  await expect(page.locator('.sel-bar')).toBeVisible();
+
+  const x0 = await firstX(page);
+  await drawPen(page, line(200, 200, 260, 300, 12)); // drag from inside the selection
+  expect((await firstX(page))! - x0!).toBeCloseTo(60, 0);
+  await hook(page, (h) => h.undo());
+  expect(await firstX(page)).toBeCloseTo(x0!, 1);
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+});
+
+test('rectangle lasso, then Delete from the menu, and undo brings it back', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 20));
+  await drawPen(page, line(100, 400, 300, 400, 20));
+  await hook(page, (h) => {
+    h.setTool('lasso');
+    h.setLasso('rect');
+  });
+  await drawPen(page, line(80, 170, 320, 230, 6));
+  expect(await hook(page, (h) => h.selectionCount())).toBe(1);
+  await page.locator('.sel-bar').getByRole('button', { name: 'Delete' }).click();
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+  await expect(page.locator('.sel-bar')).toBeHidden();
+  await hook(page, (h) => h.undo());
+  expect(await hook(page, (h) => h.strokeCount())).toBe(2);
+});
+
+test('duplicate, and copy then paste where the lasso taps', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 20));
+  await hook(page, (h) => h.setTool('lasso'));
+  await drawPen(page, box(80, 170, 320, 230));
+  await page.locator('.sel-bar').getByRole('button', { name: 'Duplicate' }).click();
+  expect(await hook(page, (h) => h.strokeCount())).toBe(2);
+  await page.locator('.sel-bar').getByRole('button', { name: 'Copy' }).click();
+  await drawPen(page, [{ x: 500, y: 500 }]); // tap empty page with the lasso
+  await page.locator('.sel-bar').getByRole('button', { name: 'Paste' }).click();
+  expect(await hook(page, (h) => h.strokeCount())).toBe(3);
+  const pasted = (await hook(page, (h) => h.strokes())).at(-1)!;
+  const xs = pasted.points.filter((_, i) => i % 4 === 0);
+  expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeGreaterThan(300); // centred near the tap
+});

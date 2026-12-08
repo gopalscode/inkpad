@@ -3,7 +3,7 @@ import { formatRoute } from '../app/route';
 import { SpatialGrid } from '../canvas/grid';
 import { createLayers, type Layers } from '../canvas/layers';
 import { TileCache } from '../canvas/tiles';
-import { panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
+import { pageToScreen, panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
 import { cachedOutline, dropOutline, inkBBox, outlineToPath, strokeOutline } from '../ink/outline';
 import { capturePressure } from '../ink/pens';
 import { paintStrokes } from '../ink/paint';
@@ -12,6 +12,11 @@ import { displayColor } from '../tools/palette';
 import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
 import { straightLine } from '../tools/straighten';
 import { EraseSession, eraserRadius, type EraseDelta } from '../tools/eraser';
+import { applyMatrix } from '../tools/transform';
+import { rectPolygon, selectByLasso, selectionBBox } from '../tools/lasso';
+import { corners, dragMatrix, hitHandle, rotateKnob, type Handle } from '../tools/selectDrag';
+import { applyPoint, compose, IDENTITY, isIdentity, translate, type Matrix } from '../model/matrix';
+import { effect } from '../app/signal';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type Sample } from '../input/router';
 import { suppressSystemGestures } from '../input/suppress';
@@ -56,6 +61,9 @@ interface LiveStroke {
 
 export class Editor {
   readonly tools: ToolState;
+  /** The selection's box in client CSS px for the action bar (count 0 = paste point), or null. */
+  readonly selection = signal<{ x: number; y: number; w: number; h: number; count: number } | null>(null);
+  readonly canPaste = signal(false);
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
   readonly zoom = signal(1);
@@ -75,6 +83,15 @@ export class Editor {
   private straightenTimer: ReturnType<typeof setTimeout> | null = null;
   /** The eraser gesture in progress: last page point and the tip in screen px (for its circle). */
   private erase: { session: EraseSession; x: number; y: number; sx: number; sy: number } | null = null;
+  /** Lasso being drawn, page units (rect mode keeps the start and the current corner). */
+  private lasso: { rect: boolean; path: number[] } | null = null;
+  private sel: { ids: ID[]; bbox: BBox } | null = null;
+  private selDrag: { handle: Handle; start: [number, number]; matrix: Matrix } | null = null;
+  /** Strokes being dragged: drawn on the live layer, left out of the tiles. */
+  private hidden = new Set<ID>();
+  private clipboard: Stroke[] = [];
+  private pasteAt: [number, number] | null = null;
+  private stopToolWatch: () => void;
   private inkDirty = true;
   private paperDirty = true;
   private colorScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -108,6 +125,13 @@ export class Editor {
     this.layers = createLayers(this.stage);
     this.makeTiles();
     this.unsuppress = suppressSystemGestures(this.stage);
+    // switching tools drops the selection, as in Notes
+    let firstRun = true;
+    this.stopToolWatch = effect(() => {
+      void this.tools.tool.value;
+      if (!firstRun) this.clearSelection();
+      firstRun = false;
+    });
 
     this.router = new PointerRouter(
       this.layers.live,
@@ -149,6 +173,7 @@ export class Editor {
     this.colorScheme.removeEventListener('change', this.onSchemeChange);
     this.router.destroy();
     this.unsuppress();
+    this.stopToolWatch();
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onHide);
     this.stage.remove();
@@ -199,7 +224,14 @@ export class Editor {
   }
 
   private strokeStart(s: Sample): void {
-    if (this.tools.tool.peek() === 'eraser') return this.eraseStart(s);
+    if (this.sel) {
+      const h = hitHandle(this.sel.bbox, IDENTITY, this.view, s.x, s.y);
+      if (h) return this.selDragStart(h, s);
+    }
+    if (this.sel || this.pasteAt) this.clearSelection();
+    const t = this.tools.tool.peek();
+    if (t === 'eraser') return this.eraseStart(s);
+    if (t === 'lasso') return this.lassoStart(s);
     const tool = this.inkTool();
     if (!tool) return; // lasso and laser arrive in later tasks
     const ink = this.tools.ink[tool].peek();
@@ -229,6 +261,8 @@ export class Editor {
 
   private strokeMove(samples: Sample[]): void {
     if (this.erase) return this.eraseMove(samples);
+    if (this.selDrag) return this.selDragMove(samples.at(-1)!);
+    if (this.lasso) return this.lassoMove(samples);
     const live = this.live;
     if (!live) return;
     for (const s of samples) {
@@ -264,6 +298,8 @@ export class Editor {
 
   private strokeEnd(): void {
     if (this.erase) return this.eraseEnd();
+    if (this.selDrag) return this.selDragEnd();
+    if (this.lasso) return this.lassoEnd();
     const live = this.live;
     this.live = null;
     this.stopStraighten();
@@ -299,6 +335,12 @@ export class Editor {
   }
 
   private strokeCancel(): void {
+    if (this.selDrag) {
+      this.selDrag = null;
+      this.unhide();
+      this.updateSelectionSignal();
+    }
+    this.lasso = null;
     if (this.erase) {
       this.showDelta(this.erase.session.cancel());
       this.erase = null;
@@ -306,6 +348,197 @@ export class Editor {
     this.live = null;
     this.stopStraighten();
     this.clearLive();
+  }
+
+  // ---- lasso and selection -------------------------------------------------
+
+  private lassoStart(s: Sample): void {
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    this.lasso = { rect: this.tools.lasso.peek().mode === 'rect', path: [x, y] };
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private lassoMove(samples: Sample[]): void {
+    const l = this.lasso!;
+    for (const s of samples) {
+      const [x, y] = screenToPage(this.view, s.x, s.y);
+      if (l.rect) l.path = [l.path[0]!, l.path[1]!, x, y];
+      else l.path.push(x, y);
+    }
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private lassoEnd(): void {
+    const l = this.lasso!;
+    this.lasso = null;
+    this.liveDirty = true;
+    this.schedule();
+    const xs = l.path.filter((_, i) => i % 2 === 0);
+    const ys = l.path.filter((_, i) => i % 2 === 1);
+    const extent = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));
+    if (extent * this.view.zoom < 8) {
+      // a tap: offer Paste there when something has been copied
+      if (this.clipboard.length) {
+        this.pasteAt = [l.path[0]!, l.path[1]!];
+        this.updateSelectionSignal();
+      }
+      return;
+    }
+    const polygon = l.rect ? rectPolygon(l.path[0]!, l.path[1]!, l.path[2]!, l.path[3]!) : l.path;
+    const near: Stroke[] = [];
+    for (const id of this.grid.query([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])) {
+      const s = this.strokes.get(id);
+      if (s) near.push(s);
+    }
+    const ids = selectByLasso(near, polygon);
+    if (ids.length) this.setSelection(ids);
+  }
+
+  private selected(): Stroke[] {
+    const out: Stroke[] = [];
+    for (const id of this.sel?.ids ?? []) {
+      const s = this.strokes.get(id);
+      if (s) out.push(s);
+    }
+    return out;
+  }
+
+  private setSelection(ids: ID[]): void {
+    this.pasteAt = null;
+    this.sel = { ids, bbox: [0, 0, 0, 0] };
+    this.refreshSelection();
+  }
+
+  /** Re-derive the box from strokes that still exist (undo can remove or move them). */
+  private refreshSelection(): void {
+    if (!this.sel) return;
+    const strokes = this.selected();
+    if (!strokes.length) return this.clearSelection();
+    this.sel = { ids: strokes.map((s) => s.id), bbox: selectionBBox(strokes) };
+    this.updateSelectionSignal();
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  clearSelection(): void {
+    if (!this.sel && !this.pasteAt && !this.selection.peek()) return;
+    this.sel = null;
+    this.pasteAt = null;
+    this.selection.value = null;
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private updateSelectionSignal(): void {
+    const r = this.stage.getBoundingClientRect();
+    if (this.sel && !this.selDrag) {
+      const [x0, y0] = pageToScreen(this.view, this.sel.bbox[0], this.sel.bbox[1]);
+      const [x1, y1] = pageToScreen(this.view, this.sel.bbox[2], this.sel.bbox[3]);
+      this.selection.value = {
+        x: r.left + x0,
+        y: r.top + y0,
+        w: x1 - x0,
+        h: y1 - y0,
+        count: this.sel.ids.length,
+      };
+    } else if (this.pasteAt) {
+      const [x, y] = pageToScreen(this.view, ...this.pasteAt);
+      this.selection.value = { x: r.left + x, y: r.top + y, w: 0, h: 0, count: 0 };
+    } else this.selection.value = null;
+  }
+
+  private selDragStart(handle: Handle, s: Sample): void {
+    this.selDrag = { handle, start: screenToPage(this.view, s.x, s.y), matrix: IDENTITY };
+    for (const st of this.selected()) {
+      this.hidden.add(st.id);
+      this.tiles.invalidate(st.bbox);
+    }
+    this.selection.value = null; // the action bar hides while dragging
+    this.inkDirty = this.liveDirty = true;
+    this.schedule();
+  }
+
+  private selDragMove(s: Sample): void {
+    const d = this.selDrag!;
+    d.matrix = dragMatrix(d.handle, this.sel!.bbox, d.start, screenToPage(this.view, s.x, s.y));
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private selDragEnd(): void {
+    const { matrix } = this.selDrag!;
+    this.selDrag = null;
+    this.unhide();
+    if (!isIdentity(matrix)) this.commit({ type: 'transform', ids: [...this.sel!.ids], matrix });
+    else this.updateSelectionSignal();
+  }
+
+  private unhide(): void {
+    for (const id of this.hidden) {
+      const s = this.strokes.get(id);
+      if (s) this.tiles.invalidate(s.bbox);
+    }
+    this.hidden.clear();
+    this.inkDirty = this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** Copies of strokes moved by m, with new ids, stacked on top of everything. */
+  private copies(strokes: Stroke[], m: Matrix): Stroke[] {
+    return [...strokes]
+      .sort((a, b) => a.z - b.z)
+      .map((s) => {
+        const c = applyMatrix({ ...s, id: ulid(), z: ++this.maxZ, createdAt: Date.now() }, m);
+        c.bbox = inkBBox(c);
+        return c;
+      });
+  }
+
+  deleteSelection(): void {
+    const strokes = this.selected();
+    this.clearSelection();
+    if (strokes.length) this.commit({ type: 'remove', strokes });
+  }
+
+  duplicateSelection(): void {
+    const off = 20 / this.view.zoom;
+    const dup = this.copies(this.selected(), translate(off, off));
+    if (!dup.length) return;
+    this.commit({ type: 'add', strokes: dup });
+    this.setSelection(dup.map((s) => s.id));
+  }
+
+  copySelection(): void {
+    this.clipboard = this.selected();
+    this.canPaste.value = this.clipboard.length > 0;
+  }
+
+  /** Paste the copied strokes centred where the lasso tapped, or in the middle of the screen. */
+  paste(): void {
+    if (!this.clipboard.length) return;
+    const b = selectionBBox(this.clipboard);
+    const { w, h } = this.layers.size;
+    const [tx, ty] = this.pasteAt ?? screenToPage(this.view, w / 2, h / 2);
+    const pasted = this.copies(this.clipboard, translate(tx - (b[0] + b[2]) / 2, ty - (b[1] + b[3]) / 2));
+    this.commit({ type: 'add', strokes: pasted });
+    this.setSelection(pasted.map((s) => s.id));
+  }
+
+  /** Bring the selection above (front) or below (back) everything else, keeping its own order. */
+  restack(front: boolean): void {
+    const strokes = this.selected().sort((a, b) => a.z - b.z);
+    if (!strokes.length) return;
+    let minZ = Infinity;
+    for (const s of this.strokes.values()) minZ = Math.min(minZ, s.z);
+    const base = front ? this.maxZ + 1 : minZ - strokes.length;
+    this.commit({
+      type: 'style',
+      ids: strokes.map((s) => s.id),
+      before: strokes.map((s) => ({ z: s.z })),
+      after: strokes.map((_, i) => ({ z: base + i })),
+    });
   }
 
   // ---- eraser ------------------------------------------------------------
@@ -401,21 +634,45 @@ export class Editor {
     dropOutline(s.id);
   }
 
+  /** Do a new undoable command: record it, then apply and save it. */
+  commit(cmd: Command): void {
+    this.history.push(cmd);
+    this.applyCommand(cmd);
+  }
+
+  /** Apply a command (new, undone or redone) to memory and tiles, and save it. */
   private applyCommand(cmd: Command): void {
-    const removed = cmd.type === 'add' ? [] : cmd.type === 'remove' ? cmd.strokes : cmd.removed;
-    const added = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : [];
-    this.repo.apply(this.pageId, cmd, this.history.persistable());
-    for (const s of removed) {
-      this.removeFromMemory(s);
-      this.tiles.invalidate(s.bbox);
+    const puts: Stroke[] = [];
+    if (cmd.type === 'transform' || cmd.type === 'style') {
+      cmd.ids.forEach((id, i) => {
+        const s = this.strokes.get(id);
+        if (!s) return;
+        const next =
+          cmd.type === 'transform' ? applyMatrix(s, cmd.matrix) : { ...s, ...(cmd.after[i] ?? {}) };
+        this.removeFromMemory(s);
+        this.tiles.invalidate(s.bbox);
+        next.bbox = inkBBox(next);
+        this.addToMemory(next);
+        this.tiles.invalidate(next.bbox);
+        puts.push(next);
+      });
+    } else {
+      const removed = cmd.type === 'add' ? [] : cmd.type === 'remove' ? cmd.strokes : cmd.removed;
+      const added = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : [];
+      for (const s of removed) {
+        this.removeFromMemory(s);
+        this.tiles.invalidate(s.bbox);
+      }
+      for (const s of added) {
+        this.addToMemory(s);
+        this.tiles.invalidate(s.bbox);
+      }
     }
-    for (const s of added) {
-      this.addToMemory(s);
-      this.tiles.invalidate(s.bbox);
-    }
+    this.repo.apply(this.pageId, cmd, this.history.persistable(), puts);
     this.syncUndoState();
     this.inkDirty = true;
     this.schedule();
+    if (this.sel) this.refreshSelection();
   }
 
   private syncUndoState(): void {
@@ -473,7 +730,8 @@ export class Editor {
     this.viewDirty = true;
     this.inkDirty = true;
     this.paperDirty = true;
-    if (this.live) this.liveDirty = true;
+    if (this.live || this.sel || this.lasso) this.liveDirty = true;
+    if (this.sel || this.pasteAt) this.updateSelectionSignal();
     this.schedule();
   }
 
@@ -511,7 +769,7 @@ export class Editor {
         const list: Stroke[] = [];
         for (const id of ids) {
           const s = this.strokes.get(id);
-          if (s) list.push(s);
+          if (s && !this.hidden.has(id)) list.push(s);
         }
         paintStrokes(ctx, list, this.dark);
       },
@@ -584,6 +842,8 @@ export class Editor {
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, this.layers.live.width, this.layers.live.height);
     if (this.erase) return this.drawEraserCircle(this.erase.sx, this.erase.sy);
+    if (this.lasso) return this.drawLasso(this.lasso);
+    if (this.sel) return this.drawSelection();
     if (!l || l.points.length === 0) return;
     const pts = l.points.slice();
     // one frame (~16 ms) of linear prediction, replaced by real samples on the next event
@@ -604,6 +864,75 @@ export class Editor {
     liveCtx.fillStyle = displayColor(l.color, this.dark);
     liveCtx.fill(outlineToPath(strokeOutline(temp, false)));
     liveCtx.globalAlpha = 1;
+  }
+
+  private accent(): string {
+    return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#2f5bd3';
+  }
+
+  /** The lasso being drawn: a dashed accent line, closed back to its start. */
+  private drawLasso(l: { rect: boolean; path: number[] }): void {
+    const { liveCtx, dpr } = this.layers;
+    const pts =
+      l.rect && l.path.length === 4 ? rectPolygon(l.path[0]!, l.path[1]!, l.path[2]!, l.path[3]!) : l.path;
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    liveCtx.setLineDash([5, 5]);
+    liveCtx.lineWidth = 1.5;
+    liveCtx.strokeStyle = this.accent();
+    liveCtx.beginPath();
+    for (let i = 0; i < pts.length; i += 2) {
+      const [sx, sy] = pageToScreen(this.view, pts[i]!, pts[i + 1]!);
+      if (i === 0) liveCtx.moveTo(sx, sy);
+      else liveCtx.lineTo(sx, sy);
+    }
+    if (l.rect) liveCtx.closePath();
+    liveCtx.stroke();
+    liveCtx.setLineDash([]);
+  }
+
+  /** Dragged strokes (with the live matrix), then the dashed box, corner handles and rotate knob. */
+  private drawSelection(): void {
+    const sel = this.sel!;
+    const m = this.selDrag?.matrix ?? IDENTITY;
+    const { liveCtx, dpr } = this.layers;
+    if (this.selDrag) {
+      const z = this.view.zoom * dpr;
+      const v: Matrix = [z, 0, 0, z, -this.view.x * z, -this.view.y * z];
+      liveCtx.setTransform(...compose(v, m));
+      for (const s of this.selected().sort((a, b) => a.z - b.z)) {
+        liveCtx.globalAlpha = s.opacity;
+        liveCtx.fillStyle = displayColor(s.color, this.dark);
+        liveCtx.fill(outlineToPath(cachedOutline(s)));
+      }
+      liveCtx.globalAlpha = 1;
+    }
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const accent = this.accent();
+    const screen = (x: number, y: number) => pageToScreen(this.view, ...applyPoint(m, x, y));
+    const c = corners(sel.bbox);
+    const box = [c.nw, c.ne, c.se, c.sw].map(([x, y]) => screen(x, y));
+    liveCtx.setLineDash([4, 4]);
+    liveCtx.lineWidth = 1;
+    liveCtx.strokeStyle = accent;
+    liveCtx.beginPath();
+    box.forEach(([x, y], i) => (i ? liveCtx.lineTo(x, y) : liveCtx.moveTo(x, y)));
+    liveCtx.closePath();
+    liveCtx.stroke();
+    liveCtx.setLineDash([]);
+    const [kx, ky] = rotateKnob(sel.bbox, m, this.view);
+    const [tx, ty] = screen((sel.bbox[0] + sel.bbox[2]) / 2, sel.bbox[1]);
+    liveCtx.beginPath();
+    liveCtx.moveTo(tx, ty);
+    liveCtx.lineTo(kx, ky);
+    liveCtx.stroke();
+    liveCtx.fillStyle =
+      getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
+    for (const [x, y] of [...box, [kx, ky] as [number, number]]) {
+      liveCtx.beginPath();
+      liveCtx.arc(x, y, 5, 0, Math.PI * 2);
+      liveCtx.fill();
+      liveCtx.stroke();
+    }
   }
 
   /** Hairline circle the size of the eraser, centred on the tip (screen px). */
@@ -647,6 +976,8 @@ export class Editor {
       setEraser: (patch: Partial<ReturnType<ToolState['eraser']['peek']>>) =>
         (this.tools.eraser.value = { ...this.tools.eraser.peek(), ...patch }),
       undo: () => this.undo(),
+      selectionCount: () => this.sel?.ids.length ?? 0,
+      setLasso: (mode: 'free' | 'rect') => (this.tools.lasso.value = { mode }),
       setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }

@@ -9,6 +9,8 @@ interface Op {
   pageId: ID;
   cmd: Command;
   history: PersistedHistory;
+  /** Resulting strokes for transform and style commands. */
+  puts: Stroke[];
   done: boolean;
 }
 
@@ -108,8 +110,13 @@ export class PageRepo {
     return rec ? { entries: rec.entries, cursor: rec.cursor } : { entries: [], cursor: 0 };
   }
 
-  apply(pageId: ID, cmd: Command, history: PersistedHistory): void {
-    const op: Op = { seq: ++this.seq, pageId, cmd, history, done: false };
+  /**
+   * Save one command. transform and style commands are compact in history, so the caller also
+   * passes the resulting strokes (puts): writing them is idempotent, so a replay can't apply a move
+   * twice.
+   */
+  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Stroke[] = []): void {
+    const op: Op = { seq: ++this.seq, pageId, cmd, history, puts, done: false };
     this.unconfirmed.push(op);
     this.onStatus(this.recovering ? 'error' : 'saving');
     if (this.recovering) return;
@@ -135,11 +142,11 @@ export class PageRepo {
     );
   }
 
-  private startTransaction({ pageId, cmd, history }: Op): Promise<void> {
+  private startTransaction({ pageId, cmd, history, puts }: Op): Promise<void> {
     const tx = this.conn.transaction(['strokes', 'undo', 'pages'], 'readwrite');
     const strokes = tx.objectStore('strokes');
-    const toDelete = cmd.type === 'add' ? [] : cmd.type === 'remove' ? cmd.strokes : cmd.removed;
-    const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : [];
+    const toDelete = cmd.type === 'remove' ? cmd.strokes : cmd.type === 'replace' ? cmd.removed : [];
+    const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : puts;
     // request failures surface through tx.done; swallow them per request to avoid unhandled rejections
     const quiet = (p: Promise<unknown>) => void p.catch(() => {});
     for (const s of toDelete) quiet(strokes.delete(s.id));

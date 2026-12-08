@@ -155,6 +155,8 @@ type Hook = {
   tool(): string;
   setEraser(patch: { mode?: 'stroke' | 'partial'; size?: number; switchBack?: boolean }): void;
   undo(): void;
+  selectionCount(): number;
+  setLasso(mode: 'free' | 'rect'): void;
   setInk(t: string, patch: { color?: string; size?: number; opacity?: number }): void;
 };
 

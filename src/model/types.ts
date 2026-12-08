@@ -1,3 +1,5 @@
+import type { Matrix } from './matrix';
+
 export type ID = string;
 export type PenKind = 'ballpoint' | 'fountain' | 'brush' | 'mono';
 export type BBox = [minX: number, minY: number, maxX: number, maxY: number];
@@ -30,10 +32,22 @@ export interface ViewState {
   pen?: PenKind;
 }
 
+/** The restyleable fields of a stroke (z covers bring-to-front and send-to-back). */
+export interface StylePatch {
+  color?: string;
+  size?: number;
+  opacity?: number;
+  z?: number;
+}
+
 export type Command =
   | { type: 'add'; strokes: Stroke[] }
   | { type: 'remove'; strokes: Stroke[] }
-  | { type: 'replace'; removed: Stroke[]; added: Stroke[] };
+  | { type: 'replace'; removed: Stroke[]; added: Stroke[] }
+  /** Compact: ids and one matrix, however many strokes moved (SPEC §8.5). */
+  | { type: 'transform'; ids: ID[]; matrix: Matrix }
+  /** before[i] and after[i] belong to ids[i]. */
+  | { type: 'style'; ids: ID[]; before: StylePatch[]; after: StylePatch[] };
 
 export function strokeBBox(points: Float32Array, size: number): BBox {
   let minX = Infinity;
