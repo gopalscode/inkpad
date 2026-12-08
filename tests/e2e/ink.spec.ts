@@ -1,5 +1,15 @@
 import { expect, test, type Page } from '@playwright/test';
-import { count, drawPen, flush, line, pointer, touchTap, view, type Hook } from './helpers/pen';
+import {
+  count,
+  drawPen,
+  flush,
+  line,
+  penThenTouchTap,
+  pointer,
+  touchTap,
+  view,
+  type Hook,
+} from './helpers/pen';
 
 /** Gestures are ignored for 600 ms after pen activity (PALM_GUARD_MS). */
 const PALM_GUARD_WAIT = 650;
@@ -67,8 +77,7 @@ test('two-finger tap undoes and three-finger tap redoes', async ({ page }) => {
 });
 
 test('a hand landing right after the pen lifts does not undo', async ({ page }) => {
-  await drawPen(page, line(100, 100, 300, 120, 10));
-  await touchTap(page, 2);
+  await penThenTouchTap(page, line(100, 100, 300, 120, 10), 2);
   expect(await count(page)).toBe(1);
 });
 
