@@ -587,6 +587,12 @@ export class Editor {
     });
   }
 
+  /** The selected strokes' colour when they all share one, else null. */
+  selectionColor(): string | null {
+    const colors = new Set(this.selected().map((s) => s.color));
+    return colors.size === 1 ? [...colors][0]! : null;
+  }
+
   /** Recolour the selected strokes as one undo step. Returns false when nothing is selected. */
   restyleSelection(patch: { color: string }): boolean {
     const strokes = this.selected().filter((s) => s.color !== patch.color);

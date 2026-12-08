@@ -105,7 +105,8 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     if (popoverAnchor() === colorBtn) return closePopover();
     const target = colorTarget();
     if (!target) return;
-    const initial = target === 'selection' ? tools.recents.peek()[0] ?? tools.ink.ballpoint.peek().color : tools.ink[target].peek().color;
+    const initial =
+      target === 'selection' ? (editor.selectionColor() ?? tools.ink.ballpoint.peek().color) : tools.ink[target].peek().color;
     const picker = colorPicker(tools, initial, (c) => {
       if (target === 'selection') editor.restyleSelection({ color: c });
       else tools.setInk(target, { color: c });
@@ -169,9 +170,10 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     effect(() => {
       const target = colorTarget();
       colorBtn.disabled = !target;
-      const c = target && target !== 'selection' ? tools.ink[target].value.color : null;
+      const c = !target ? null : target === 'selection' ? editor.selectionColor() : tools.ink[target].value.color;
       swatch.style.setProperty('--c', c ? displayColor(c, dark.matches) : 'transparent');
       colorBtn.dataset.target = target ?? 'none';
+      colorBtn.toggleAttribute('data-mixed', target === 'selection' && !c);
       if (!target && popoverAnchor() === colorBtn) closePopover();
     }),
     effect(() => {

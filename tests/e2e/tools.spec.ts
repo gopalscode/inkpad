@@ -282,6 +282,8 @@ test('the colour circle recolours a lasso selection in one undo step', async ({ 
   await page.getByRole('button', { name: 'Colour' }).click();
   await popover(page).getByRole('button', { name: 'Green', exact: true }).click();
   expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#2e8b57');
+  // the circle shows the selection's own colour, not a stand-in
+  await expect(page.locator('.tb-color .color-dot')).toHaveAttribute('style', /--c: #2e8b57/);
   await page.keyboard.press('Escape');
   await hook(page, (h) => h.undo());
   expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#1d1b19');

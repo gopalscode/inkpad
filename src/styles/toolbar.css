@@ -150,8 +150,9 @@
     0 0 0 3px var(--hairline);
   transition: background-color 140ms var(--ease);
 }
-.tb-color[data-target='selection'] .color-dot {
-  background: conic-gradient(#d14b3c, #e0a04a, #8fb339, #1b8a9e, #2f5bd3, #7a4fc9, #c2477f, #d14b3c);
+/* a selection of several colours: half ink, half paper */
+.tb-color[data-mixed] .color-dot {
+  background: linear-gradient(135deg, var(--text-2) 50%, var(--raised) 50%);
 }
 .tb-color[aria-expanded='true'] {
   background: var(--raised);
