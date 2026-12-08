@@ -40,7 +40,10 @@ export function mountHoldRing(editor: Editor): () => void {
     const dark = matchMedia('(prefers-color-scheme: dark)').matches;
     const tip = (b: HTMLElement, t: ToolId) => {
       if ((INK_TOOLS as string[]).includes(t))
-        b.style.setProperty('--tip', displayColor(tools.ink[t as (typeof INK_TOOLS)[number]].peek().color, dark));
+        b.style.setProperty(
+          '--tip',
+          displayColor(tools.ink[t as (typeof INK_TOOLS)[number]].peek().color, dark),
+        );
     };
     const slots = TOOL_IDS.map((t, i) => {
       const b = document.createElement('button');
@@ -99,7 +102,8 @@ export function mountHoldRing(editor: Editor): () => void {
     document.addEventListener('keydown', onKey);
     close = done;
 
-    const slotAt = (px: number, py: number) => ringSlotAt(px - cx, py - cy, TOOL_IDS.length, CENTRE_R, OUTER_R);
+    const slotAt = (px: number, py: number) =>
+      ringSlotAt(px - cx, py - cy, TOOL_IDS.length, CENTRE_R, OUTER_R);
     return {
       move: (px, py) => hot(slotAt(px, py)),
       end: (px, py) => {

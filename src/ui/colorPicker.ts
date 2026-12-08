@@ -24,7 +24,10 @@ const shown = (c: string) => displayColor(c, matchMedia('(prefers-color-scheme: 
 function draggable(area: HTMLElement, onMove: (fx: number, fy: number) => void, onEnd: () => void): void {
   const at = (e: PointerEvent) => {
     const r = area.getBoundingClientRect();
-    onMove(Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)));
+    onMove(
+      Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+      Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+    );
   };
   area.addEventListener('pointerdown', (e) => {
     try {
@@ -80,7 +83,8 @@ export function colorPicker(
   addFav.type = 'button';
   addFav.setAttribute('aria-label', 'Add to favourites');
   addFav.addEventListener('click', () => {
-    if (!tools.favourites.peek().includes(color)) tools.favourites.value = [...tools.favourites.peek(), color].slice(-8);
+    if (!tools.favourites.peek().includes(color))
+      tools.favourites.value = [...tools.favourites.peek(), color].slice(-8);
     renderRows();
   });
   const renderRows = () => {
@@ -105,8 +109,16 @@ export function colorPicker(
   hex.spellcheck = false;
   hex.autocapitalize = 'off';
 
-  draggable(sb, (fx, fy) => choose(hsbToHex(hsb.h, fx, 1 - fy), false, { ...hsb, s: fx, b: 1 - fy }), () => commit());
-  draggable(hue, (fx) => choose(hsbToHex(fx * 360, hsb.s, hsb.b), false, { ...hsb, h: fx * 360 }), () => commit());
+  draggable(
+    sb,
+    (fx, fy) => choose(hsbToHex(hsb.h, fx, 1 - fy), false, { ...hsb, s: fx, b: 1 - fy }),
+    () => commit(),
+  );
+  draggable(
+    hue,
+    (fx) => choose(hsbToHex(fx * 360, hsb.s, hsb.b), false, { ...hsb, h: fx * 360 }),
+    () => commit(),
+  );
   const applyHex = () => {
     const v = hex.value.trim().toLowerCase();
     const full = v.startsWith('#') ? v : `#${v}`;

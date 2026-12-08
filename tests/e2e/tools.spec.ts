@@ -222,7 +222,8 @@ test('a hovering pencil shows where it will draw, then hides', async ({ page }) 
 
 // ---- the tool tray, through the real UI ----------------------------------
 
-const tray = (page: Page, name: string) => page.locator('.toolbar').getByRole('button', { name, exact: true });
+const tray = (page: Page, name: string) =>
+  page.locator('.toolbar').getByRole('button', { name, exact: true });
 const popover = (page: Page) => page.locator('.popover');
 
 test('tap a tool to take it, tap it again for its options', async ({ page }) => {
@@ -306,20 +307,27 @@ const ring = (page: Page) => page.locator('.ring-backdrop');
 const penAt = (page: Page, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number) =>
   pointer(page, type, { pointerType: 'pen', pointerId: 7, x, y });
 
-test('hold the Pencil, slide to the highlighter and lift: it is taken and nothing is drawn', async ({ page }) => {
+test('hold the Pencil, slide to the highlighter and lift: it is taken and nothing is drawn', async ({
+  page,
+}) => {
   await penAt(page, 'pointerdown', 400, 400);
   await expect(ring(page)).toBeVisible(); // auto-waits past the 450 ms hold
   expect(await liveInk(page, 388, 388, 412, 412)).toBe(0); // the dot that started is gone
   await penAt(page, 'pointermove', 400, 440);
   await penAt(page, 'pointermove', 402, 476); // slot 4 sits at 6 o'clock
-  await expect(ring(page).getByRole('menuitemradio', { name: 'Highlighter' })).toHaveAttribute('data-hot', '');
+  await expect(ring(page).getByRole('menuitemradio', { name: 'Highlighter' })).toHaveAttribute(
+    'data-hot',
+    '',
+  );
   await penAt(page, 'pointerup', 402, 476);
   await expect(ring(page)).toHaveCount(0);
   expect(await hook(page, (h) => h.tool())).toBe('highlighter');
   expect(await hook(page, (h) => h.strokeCount())).toBe(0);
 });
 
-test('lifting in the middle keeps the ring open, and the centre swaps back to the last tool', async ({ page }) => {
+test('lifting in the middle keeps the ring open, and the centre swaps back to the last tool', async ({
+  page,
+}) => {
   await hook(page, (h) => {
     h.setTool('fountain');
     h.setTool('eraser');

@@ -76,7 +76,13 @@ export class HoldDetector {
  * and slots go clockwise (screen y grows down). Within innerR is the centre button; beyond outerR
  * is nothing.
  */
-export function ringSlotAt(dx: number, dy: number, count: number, innerR: number, outerR: number): number | 'centre' | null {
+export function ringSlotAt(
+  dx: number,
+  dy: number,
+  count: number,
+  innerR: number,
+  outerR: number,
+): number | 'centre' | null {
   const r = Math.hypot(dx, dy);
   if (r < innerR) return 'centre';
   if (r > outerR) return null;

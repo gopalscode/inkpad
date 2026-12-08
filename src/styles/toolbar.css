@@ -391,8 +391,7 @@
   height: 128px;
   border-radius: var(--radius-2);
   background:
-    linear-gradient(to top, #000, transparent),
-    linear-gradient(to right, #fff, hsl(var(--hue, 0) 100% 50%));
+    linear-gradient(to top, #000, transparent), linear-gradient(to right, #fff, hsl(var(--hue, 0) 100% 50%));
   touch-action: none;
   cursor: crosshair;
 }
@@ -441,7 +440,10 @@
   border-radius: var(--radius-2);
   background: var(--raised);
   color: var(--text);
-  font: 14px/1 ui-monospace, 'SF Mono', monospace;
+  font:
+    14px/1 ui-monospace,
+    'SF Mono',
+    monospace;
   text-transform: uppercase;
 }
 .hex[aria-invalid='true'] {

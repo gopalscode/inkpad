@@ -7,7 +7,12 @@ let current: { el: HTMLElement; anchor: HTMLElement; close: () => void } | null 
  * Show content in a floating panel under anchor (one panel at a time). Closes on a tap outside,
  * Escape, or when the same anchor opens it again. Returns the close function.
  */
-export function openPopover(anchor: HTMLElement, content: HTMLElement, label: string, onClose?: () => void): () => void {
+export function openPopover(
+  anchor: HTMLElement,
+  content: HTMLElement,
+  label: string,
+  onClose?: () => void,
+): () => void {
   closePopover();
   const el = document.createElement('div');
   el.className = 'popover';

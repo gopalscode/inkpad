@@ -31,10 +31,18 @@ function inkOptions(editor: Editor, t: InkToolId): HTMLElement {
   const presets = el('div', 'opt-presets');
   presets.setAttribute('role', 'radiogroup');
   presets.setAttribute('aria-label', 'Width');
-  const width = slider('Width', sizes[0]! / 2, sizes.at(-1)! * 2, 0.5, ink.size, (v) => v.toFixed(1), (v) => {
-    editor.tools.setInk(t, { size: v });
-    mark(v);
-  });
+  const width = slider(
+    'Width',
+    sizes[0]! / 2,
+    sizes.at(-1)! * 2,
+    0.5,
+    ink.size,
+    (v) => v.toFixed(1),
+    (v) => {
+      editor.tools.setInk(t, { size: v });
+      mark(v);
+    },
+  );
   const buttons = sizes.map((s, i) => {
     const b = el('button', 'opt-preset');
     b.type = 'button';
@@ -49,11 +57,18 @@ function inkOptions(editor: Editor, t: InkToolId): HTMLElement {
     });
     return b;
   });
-  const mark = (v: number) => buttons.forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.size) === v)));
+  const mark = (v: number) =>
+    buttons.forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.size) === v)));
   mark(ink.size);
   presets.append(...buttons);
-  const opacity = slider('Opacity', 0.1, 1, 0.05, ink.opacity, (v) => `${Math.round(v * 100)}%`, (v) =>
-    editor.tools.setInk(t, { opacity: v }),
+  const opacity = slider(
+    'Opacity',
+    0.1,
+    1,
+    0.05,
+    ink.opacity,
+    (v) => `${Math.round(v * 100)}%`,
+    (v) => editor.tools.setInk(t, { opacity: v }),
   );
   root.append(presets, width.root, opacity.root);
   return root;
@@ -64,13 +79,29 @@ function eraserOptions(editor: Editor): HTMLElement {
   const e = editor.tools.eraser;
   const set = (patch: Partial<ReturnType<typeof e.peek>>) => (e.value = { ...e.peek(), ...patch });
   root.appendChild(
-    segmented('Eraser mode', [['partial', 'Partial'], ['stroke', 'Whole stroke']], e.peek().mode, (mode) => set({ mode })),
+    segmented(
+      'Eraser mode',
+      [
+        ['partial', 'Partial'],
+        ['stroke', 'Whole stroke'],
+      ],
+      e.peek().mode,
+      (mode) => set({ mode }),
+    ),
   );
   const dots = el('div', 'opt-presets');
-  const size = slider('Size', 4, 64, 1, e.peek().size, (v) => `${v} px`, (v) => {
-    set({ size: v });
-    mark(v);
-  });
+  const size = slider(
+    'Size',
+    4,
+    64,
+    1,
+    e.peek().size,
+    (v) => `${v} px`,
+    (v) => {
+      set({ size: v });
+      mark(v);
+    },
+  );
   const buttons = ERASER_SIZES.map((s, i) => {
     const b = el('button', 'opt-preset');
     b.type = 'button';
@@ -87,10 +118,15 @@ function eraserOptions(editor: Editor): HTMLElement {
     });
     return b;
   });
-  const mark = (v: number) => buttons.forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.size) === v)));
+  const mark = (v: number) =>
+    buttons.forEach((b) => b.setAttribute('aria-checked', String(Number(b.dataset.size) === v)));
   mark(e.peek().size);
   dots.append(...buttons);
-  root.append(dots, size.root, toggle('Return to previous tool', e.peek().switchBack, (v) => set({ switchBack: v })));
+  root.append(
+    dots,
+    size.root,
+    toggle('Return to previous tool', e.peek().switchBack, (v) => set({ switchBack: v })),
+  );
   return root;
 }
 
@@ -99,18 +135,34 @@ export function toolOptions(editor: Editor, t: ToolId): HTMLElement {
   if (t === 'lasso') {
     const root = el('div', 'opts');
     root.appendChild(
-      segmented('Lasso shape', [['free', 'Freeform'], ['rect', 'Rectangle']], editor.tools.lasso.peek().mode, (mode) => {
-        editor.tools.lasso.value = { mode };
-      }),
+      segmented(
+        'Lasso shape',
+        [
+          ['free', 'Freeform'],
+          ['rect', 'Rectangle'],
+        ],
+        editor.tools.lasso.peek().mode,
+        (mode) => {
+          editor.tools.lasso.value = { mode };
+        },
+      ),
     );
     return root;
   }
   if (t === 'laser') {
     const root = el('div', 'opts');
     root.appendChild(
-      slider('Fades after', 1, 5, 0.5, editor.tools.laser.peek().delayMs / 1000, (v) => `${v.toFixed(1)} s`, (v) => {
-        editor.tools.laser.value = { delayMs: v * 1000 };
-      }).root,
+      slider(
+        'Fades after',
+        1,
+        5,
+        0.5,
+        editor.tools.laser.peek().delayMs / 1000,
+        (v) => `${v.toFixed(1)} s`,
+        (v) => {
+          editor.tools.laser.value = { delayMs: v * 1000 };
+        },
+      ).root,
     );
     return root;
   }

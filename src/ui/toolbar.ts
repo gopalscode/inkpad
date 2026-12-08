@@ -106,7 +106,9 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     const target = colorTarget();
     if (!target) return;
     const initial =
-      target === 'selection' ? (editor.selectionColor() ?? tools.ink.ballpoint.peek().color) : tools.ink[target].peek().color;
+      target === 'selection'
+        ? (editor.selectionColor() ?? tools.ink.ballpoint.peek().color)
+        : tools.ink[target].peek().color;
     const picker = colorPicker(tools, initial, (c, final) => {
       // a selection is restyled once per choice, so a drag through the hues is one undo step
       if (target !== 'selection') tools.setInk(target, { color: c });
@@ -171,7 +173,11 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     effect(() => {
       const target = colorTarget();
       colorBtn.disabled = !target;
-      const c = !target ? null : target === 'selection' ? editor.selectionColor() : tools.ink[target].value.color;
+      const c = !target
+        ? null
+        : target === 'selection'
+          ? editor.selectionColor()
+          : tools.ink[target].value.color;
       swatch.style.setProperty('--c', c ? displayColor(c, dark.matches) : 'transparent');
       colorBtn.dataset.target = target ?? 'none';
       colorBtn.toggleAttribute('data-mixed', target === 'selection' && !c);
