@@ -19,12 +19,18 @@ import { corners, dragMatrix, hitHandle, rotateKnob, type Handle } from '../tool
 import { applyPoint, compose, IDENTITY, isIdentity, translate, type Matrix } from '../model/matrix';
 import { effect } from '../app/signal';
 import type { GestureEvent } from '../input/gestures';
-import { PointerRouter, type Sample } from '../input/router';
+import { PointerRouter, type HoldSession, type Sample } from '../input/router';
 import { suppressSystemGestures } from '../input/suppress';
 import { History } from '../model/history';
 import { type BBox, type Command, type ID, type PenKind, type Stroke } from '../model/types';
 import { ulid } from '../model/ulid';
 import type { PageRepo, SaveStatus } from '../storage/repo';
+
+/** The rest of a held Pencil contact, in client CSS px. */
+export interface ClientHoldSession {
+  move(x: number, y: number): void;
+  end(x: number, y: number): void;
+}
 
 export interface EditorInit {
   notebookId: ID;
@@ -153,6 +159,7 @@ export class Editor {
         strokeCancel: () => this.strokeCancel(),
         gesture: (g) => this.onGesture(g),
         hover: (s) => this.onHover(s),
+        hold: (s) => this.onHold(s),
       },
       this.opts,
     );
@@ -356,6 +363,21 @@ export class Editor {
     else this.tiles.drawStrokeNow(stroke);
     this.renderInk();
     this.clearLive();
+  }
+
+  /** Set by the hold ring: opens it at a client point and follows the rest of the contact. */
+  holdHandler: ((x: number, y: number) => ClientHoldSession) | null = null;
+
+  /** A still Pencil opens the tool ring, except while pointing with the laser or dragging a selection. */
+  private onHold(s: Sample): HoldSession | null {
+    if (!this.holdHandler || this.selDrag || this.tools.tool.peek() === 'laser') return null;
+    this.strokeCancel();
+    const r = this.layers.live.getBoundingClientRect();
+    const ring = this.holdHandler(r.left + s.x, r.top + s.y);
+    return {
+      move: (p) => ring.move(r.left + p.x, r.top + p.y),
+      end: (p) => ring.end(r.left + p.x, r.top + p.y),
+    };
   }
 
   private strokeCancel(): void {

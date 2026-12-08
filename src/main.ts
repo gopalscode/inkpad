@@ -7,6 +7,7 @@ import { parseRoute } from './app/route';
 import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
 import { mountSelectionBar } from './ui/selectionBar';
+import { mountHoldRing } from './ui/holdRing';
 import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
@@ -76,6 +77,7 @@ async function boot(): Promise<void> {
   );
   mountToolbar(app, editor, saveStatus);
   mountSelectionBar(editor);
+  mountHoldRing(editor);
   if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }

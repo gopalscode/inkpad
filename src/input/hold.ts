@@ -70,3 +70,16 @@ export class HoldDetector {
     return true;
   }
 }
+
+/**
+ * Which ring slot a point offset (dx, dy) from the ring's centre points at. Slot 0 is at 12 o'clock
+ * and slots go clockwise (screen y grows down). Within innerR is the centre button; beyond outerR
+ * is nothing.
+ */
+export function ringSlotAt(dx: number, dy: number, count: number, innerR: number, outerR: number): number | 'centre' | null {
+  const r = Math.hypot(dx, dy);
+  if (r < innerR) return 'centre';
+  if (r > outerR) return null;
+  const turn = (Math.atan2(dx, -dy) / (2 * Math.PI) + 1) % 1;
+  return Math.round(turn * count) % count;
+}

@@ -10,7 +10,7 @@ import { closePopover, openPopover, popoverAnchor } from './popover';
 import { toolOptions } from './toolOptions';
 import { colorPicker } from './colorPicker';
 
-const LABELS: Record<ToolId, string> = {
+export const TOOL_LABELS: Record<ToolId, string> = {
   ballpoint: PEN_PRESETS.ballpoint.label,
   fountain: PEN_PRESETS.fountain.label,
   brush: PEN_PRESETS.brush.label,
@@ -66,7 +66,7 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   tray.className = 'pen-tray';
   const toolButtons = new Map<ToolId, HTMLButtonElement>();
   for (const t of TOOL_IDS) {
-    const b = button(LABELS[t], penArt(t), () => pickTool(t, b), 'tb-pen');
+    const b = button(TOOL_LABELS[t], penArt(t), () => pickTool(t, b), 'tb-pen');
     b.dataset.tool = t;
     b.setAttribute('aria-haspopup', 'dialog');
     toolButtons.set(t, b);
@@ -91,7 +91,7 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
       return;
     }
     if (popoverAnchor() === b) closePopover();
-    else openPopover(b, toolOptions(editor, t), `${LABELS[t]} options`);
+    else openPopover(b, toolOptions(editor, t), `${TOOL_LABELS[t]} options`);
   }
 
   /** What the colour circle edits right now: a selection, the ink tool in hand, or nothing. */

@@ -297,3 +297,55 @@ test('keys switch tools and brackets change the size', async ({ page }) => {
   await drawPen(page, line(100, 300, 300, 300, 10));
   expect((await hook(page, (h) => h.strokes())).at(-1)!.size).toBe(20); // 16 × 1.25
 });
+
+// ---- Pencil hold ring ------------------------------------------------------
+
+const ring = (page: Page) => page.locator('.ring-backdrop');
+const penAt = (page: Page, type: 'pointerdown' | 'pointermove' | 'pointerup', x: number, y: number) =>
+  pointer(page, type, { pointerType: 'pen', pointerId: 7, x, y });
+
+test('hold the Pencil, slide to the highlighter and lift: it is taken and nothing is drawn', async ({ page }) => {
+  await penAt(page, 'pointerdown', 400, 400);
+  await expect(ring(page)).toBeVisible(); // auto-waits past the 450 ms hold
+  expect(await liveInk(page, 388, 388, 412, 412)).toBe(0); // the dot that started is gone
+  await penAt(page, 'pointermove', 400, 440);
+  await penAt(page, 'pointermove', 402, 476); // slot 4 sits at 6 o'clock
+  await expect(ring(page).getByRole('menuitemradio', { name: 'Highlighter' })).toHaveAttribute('data-hot', '');
+  await penAt(page, 'pointerup', 402, 476);
+  await expect(ring(page)).toHaveCount(0);
+  expect(await hook(page, (h) => h.tool())).toBe('highlighter');
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+});
+
+test('lifting in the middle keeps the ring open, and the centre swaps back to the last tool', async ({ page }) => {
+  await hook(page, (h) => {
+    h.setTool('fountain');
+    h.setTool('eraser');
+  });
+  await penAt(page, 'pointerdown', 400, 400);
+  await expect(ring(page)).toBeVisible();
+  await penAt(page, 'pointerup', 400, 400);
+  await expect(ring(page)).toBeVisible();
+  await ring(page).getByRole('menuitem', { name: 'Back to Fountain' }).click();
+  await expect(ring(page)).toHaveCount(0);
+  expect(await hook(page, (h) => h.tool())).toBe('fountain');
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+});
+
+test('a tap off the open ring closes it without drawing', async ({ page }) => {
+  await penAt(page, 'pointerdown', 400, 400);
+  await expect(ring(page)).toBeVisible();
+  await penAt(page, 'pointerup', 400, 400);
+  await page.mouse.click(800, 650);
+  await expect(ring(page)).toHaveCount(0);
+  expect(await hook(page, (h) => h.tool())).toBe('ballpoint');
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+});
+
+test('pointing still with the laser never opens the ring', async ({ page }) => {
+  await hook(page, (h) => h.setTool('laser'));
+  await penAt(page, 'pointerdown', 400, 400);
+  await page.waitForTimeout(700);
+  await expect(ring(page)).toHaveCount(0);
+  await penAt(page, 'pointerup', 400, 400);
+});

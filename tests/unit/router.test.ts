@@ -175,3 +175,75 @@ describe('PointerRouter', () => {
     expect(h.gesture).toHaveBeenCalledWith({ type: 'undo' });
   });
 });
+
+describe('PointerRouter hold', () => {
+  let session: { move: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+  let hold: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    router.destroy();
+    session = { move: vi.fn(), end: vi.fn() };
+    hold = vi.fn(() => session);
+    router = new PointerRouter(el, { ...h, hold } as unknown as RouterHandlers, {
+      drawWithFinger: () => finger,
+      now: () => clock,
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const wait = (ms: number) => {
+    clock += ms;
+    vi.advanceTimersByTime(ms);
+  };
+
+  it('a pen held still for 450 ms hands the rest of the contact to the hold session', () => {
+    pen('pointerdown', 100, 100);
+    pen('pointermove', 103, 102);
+    wait(440);
+    expect(hold).not.toHaveBeenCalled();
+    wait(20);
+    expect(hold).toHaveBeenCalledOnce();
+    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ x: 100, y: 100 }));
+    h.strokeMove.mockClear();
+    pen('pointermove', 160, 100);
+    pen('pointerup', 160, 100);
+    expect(session.move).toHaveBeenCalledWith(expect.objectContaining({ x: 160, y: 100 }));
+    expect(session.end).toHaveBeenCalledWith(expect.objectContaining({ x: 160, y: 100 }));
+    expect(h.strokeMove).not.toHaveBeenCalled();
+    expect(h.strokeEnd).not.toHaveBeenCalled();
+  });
+
+  it('moving more than 6 px, or lifting, before 450 ms never fires', () => {
+    pen('pointerdown', 100, 100);
+    pen('pointermove', 108, 100);
+    pen('pointermove', 100, 100);
+    wait(600);
+    pen('pointerup', 100, 100);
+    pen('pointerdown', 100, 100);
+    wait(200);
+    pen('pointerup', 100, 100);
+    wait(600);
+    expect(hold).not.toHaveBeenCalled();
+    expect(h.strokeEnd).toHaveBeenCalledTimes(2);
+  });
+
+  it('when the handler declines, the stroke carries on as normal', () => {
+    hold.mockReturnValue(null);
+    pen('pointerdown', 100, 100);
+    wait(500);
+    expect(hold).toHaveBeenCalledOnce();
+    pen('pointermove', 150, 100);
+    pen('pointerup', 150, 100);
+    expect(h.strokeMove).toHaveBeenCalled();
+    expect(h.strokeEnd).toHaveBeenCalledOnce();
+  });
+
+  it('a cancelled contact ends the hold session too', () => {
+    pen('pointerdown', 100, 100);
+    wait(500);
+    pen('pointercancel', 100, 100);
+    expect(session.end).toHaveBeenCalledOnce();
+    expect(h.strokeCancel).not.toHaveBeenCalled();
+  });
+});
