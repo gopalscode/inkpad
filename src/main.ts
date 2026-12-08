@@ -6,21 +6,37 @@ import { parseRoute } from './app/route';
 import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
 import { openInkpadDB } from './storage/db';
-import { PageRepo, type SaveStatus } from './storage/repo';
+import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
+import { openWithTimeout } from './storage/open';
+import { ulid } from './model/ulid';
+import type { Stroke } from './model/types';
 
 async function boot(): Promise<void> {
   const app = document.getElementById('app')!;
-  const saveStatus = signal<SaveStatus>('saved');
-  const db = await openInkpadDB();
-  const repo = new PageRepo(db, (s) => (saveStatus.value = s));
-  const def = await repo.ensureDefaultNotebook();
   const route = parseRoute(location.search);
-  const saved = await repo.loadView();
-  const pageId = route.p ?? saved?.pageId ?? def.pageId;
-  const notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
-  const restore = saved && saved.pageId === pageId ? saved : null;
+  const db = await openWithTimeout(() => openInkpadDB());
+  // No storage (private mode, blocked upgrade, quota): still let people write, marked "Not saved",
+  // and keep trying to reconnect. Once it opens, the page is created and queued strokes replay.
+  const saveStatus = signal<SaveStatus>(db ? 'saved' : 'error');
+  const ids = { notebookId: route.n ?? ulid(), pageId: route.p ?? ulid() };
+  const repo = new PageRepo(db, (s) => (saveStatus.value = s), {
+    reopen: () => openInkpadDB(),
+    onReconnect: (r) => r.ensurePage(ids.notebookId, ids.pageId),
+  });
 
-  const [strokes, history] = await Promise.all([repo.loadStrokes(pageId), repo.loadHistory(pageId)]);
+  let restore: Awaited<ReturnType<PageRepo['loadView']>> = null;
+  let strokes: Stroke[] = [];
+  let history: PersistedHistory = { entries: [], cursor: 0 };
+  if (db) {
+    const def = await repo.ensureDefaultNotebook();
+    const saved = await repo.loadView();
+    ids.pageId = route.p ?? saved?.pageId ?? def.pageId;
+    ids.notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
+    restore = saved && saved.pageId === ids.pageId ? saved : null;
+    [strokes, history] = await Promise.all([repo.loadStrokes(ids.pageId), repo.loadHistory(ids.pageId)]);
+  }
+  const { notebookId, pageId } = ids;
+
   const editor = new Editor(
     app,
     repo,
