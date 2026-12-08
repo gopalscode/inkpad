@@ -46,6 +46,7 @@ beforeEach(() => {
     strokeEnd: vi.fn(),
     strokeCancel: vi.fn(),
     gesture: vi.fn(),
+    hover: vi.fn(),
   };
   clock = 10_000;
   router = new PointerRouter(el, h as unknown as RouterHandlers, {
@@ -59,6 +60,22 @@ afterEach(() => {
 });
 
 describe('PointerRouter', () => {
+  it('a hovering pencil reports where it is, and null when it leaves', () => {
+    fire('pointermove', { pointerType: 'pen', pointerId: 1, clientX: 30, clientY: 40, buttons: 0 });
+    expect(h.hover).toHaveBeenLastCalledWith(expect.objectContaining({ x: 30, y: 40 }));
+    fire('pointerleave', { pointerType: 'pen', pointerId: 1, clientX: 30, clientY: 40, buttons: 0 });
+    expect(h.hover).toHaveBeenLastCalledWith(null);
+  });
+
+  it('hover stops while drawing and a mouse never hovers', () => {
+    pen('pointerdown');
+    expect(h.hover).toHaveBeenLastCalledWith(null);
+    vi.mocked(h.hover!).mockClear();
+    pen('pointermove', 20, 20);
+    fire('pointermove', { pointerType: 'mouse', pointerId: 3, clientX: 5, clientY: 5, buttons: 0 });
+    expect(h.hover).not.toHaveBeenCalled();
+  });
+
   it('pen draws a stroke', () => {
     pen('pointerdown');
     pen('pointermove', 20, 20, 0.8);

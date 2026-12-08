@@ -157,6 +157,7 @@ type Hook = {
   undo(): void;
   selectionCount(): number;
   setLasso(mode: 'free' | 'rect'): void;
+  setLaserDelay(ms: number): void;
   setInk(t: string, patch: { color?: string; size?: number; opacity?: number }): void;
 };
 

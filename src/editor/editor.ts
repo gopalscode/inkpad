@@ -13,6 +13,7 @@ import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
 import { straightLine } from '../tools/straighten';
 import { EraseSession, eraserRadius, type EraseDelta } from '../tools/eraser';
 import { applyMatrix } from '../tools/transform';
+import { VanishingInk } from '../tools/laser';
 import { rectPolygon, selectByLasso, selectionBBox } from '../tools/lasso';
 import { corners, dragMatrix, hitHandle, rotateKnob, type Handle } from '../tools/selectDrag';
 import { applyPoint, compose, IDENTITY, isIdentity, translate, type Matrix } from '../model/matrix';
@@ -41,9 +42,13 @@ const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
+/** Laser: our own warm red, a constant 5 px on screen at any zoom. */
+const LASER_COLOR = '#ff4b3a';
+const LASER_WIDTH_PX = 5;
+const HOVER_HIDE_MS = 300;
 
 interface LiveStroke {
-  tool: InkToolId;
+  tool: InkToolId | 'laser';
   pen: PenKind;
   size: number;
   color: string;
@@ -92,6 +97,10 @@ export class Editor {
   private clipboard: Stroke[] = [];
   private pasteAt: [number, number] | null = null;
   private stopToolWatch: () => void;
+  private laser: VanishingInk;
+  private stopLaserWatch: () => void;
+  private hoverAt: Sample | null = null;
+  private hoverTimer: ReturnType<typeof setTimeout> | null = null;
   private inkDirty = true;
   private paperDirty = true;
   private colorScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -112,6 +121,8 @@ export class Editor {
     this.notebookId = init.notebookId;
     this.pageId = init.pageId;
     this.tools = init.tools;
+    this.laser = new VanishingInk(this.tools.laser.peek().delayMs);
+    this.stopLaserWatch = effect(() => this.laser.setDelay(this.tools.laser.value.delayMs));
     this.view = { ...init.view };
     this.zoom.value = this.view.zoom;
     this.history = new History(init.history.entries, init.history.cursor);
@@ -141,6 +152,7 @@ export class Editor {
         strokeEnd: () => this.strokeEnd(),
         strokeCancel: () => this.strokeCancel(),
         gesture: (g) => this.onGesture(g),
+        hover: (s) => this.onHover(s),
       },
       this.opts,
     );
@@ -174,6 +186,8 @@ export class Editor {
     this.router.destroy();
     this.unsuppress();
     this.stopToolWatch();
+    this.stopLaserWatch();
+    if (this.hoverTimer) clearTimeout(this.hoverTimer);
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onHide);
     this.stage.remove();
@@ -232,13 +246,16 @@ export class Editor {
     const t = this.tools.tool.peek();
     if (t === 'eraser') return this.eraseStart(s);
     if (t === 'lasso') return this.lassoStart(s);
-    const tool = this.inkTool();
-    if (!tool) return; // lasso and laser arrive in later tasks
-    const ink = this.tools.ink[tool].peek();
+    const tool: InkToolId | 'laser' | null = t === 'laser' ? 'laser' : this.inkTool();
+    if (!tool) return;
+    const ink =
+      tool === 'laser'
+        ? { size: LASER_WIDTH_PX, color: LASER_COLOR, opacity: 1 }
+        : this.tools.ink[tool].peek();
     const highlighter = tool === 'highlighter';
     this.live = {
       tool,
-      pen: highlighter ? 'mono' : tool,
+      pen: highlighter || tool === 'laser' ? 'mono' : tool,
       size: ink.size,
       color: ink.color,
       opacity: ink.opacity,
@@ -304,6 +321,13 @@ export class Editor {
     this.live = null;
     this.stopStraighten();
     if (!live || live.points.length === 0) return this.clearLive();
+    if (live.tool === 'laser') {
+      // vanishing ink: never saved, never in history
+      this.laser.add(live.points, performance.now());
+      this.liveDirty = true;
+      this.schedule();
+      return;
+    }
     const points = new Float32Array(live.points);
     const stroke: Stroke = {
       id: ulid(),
@@ -837,14 +861,20 @@ export class Editor {
 
   private renderLive(): void {
     this.liveDirty = false;
-    const l = this.live;
-    const { liveCtx, dpr } = this.layers;
+    const { liveCtx } = this.layers;
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, this.layers.live.width, this.layers.live.height);
-    if (this.erase) return this.drawEraserCircle(this.erase.sx, this.erase.sy);
-    if (this.lasso) return this.drawLasso(this.lasso);
-    if (this.sel) return this.drawSelection();
-    if (!l || l.points.length === 0) return;
+    this.drawLaser();
+    if (this.erase) this.drawEraserCircle(this.erase.sx, this.erase.sy);
+    else if (this.lasso) this.drawLasso(this.lasso);
+    else if (this.sel) this.drawSelection();
+    else if (this.live) this.drawLiveStroke(this.live);
+    else if (this.hoverAt) this.drawHover(this.hoverAt);
+  }
+
+  private drawLiveStroke(l: LiveStroke): void {
+    if (l.points.length === 0) return;
+    const { liveCtx, dpr } = this.layers;
     const pts = l.points.slice();
     // one frame (~16 ms) of linear prediction, replaced by real samples on the next event
     const n = pts.length;
@@ -852,6 +882,7 @@ export class Editor {
       const z = this.view.zoom;
       pts.push(pts[n - 4]! + (l.vx * 16) / z, pts[n - 3]! + (l.vy * 16) / z, pts[n - 2]!, pts[n - 1]! + 16);
     }
+    if (l.tool === 'laser') return this.fillLaser(pts, 1);
     const temp = {
       tool: l.tool === 'highlighter' ? 'highlighter' : 'pen',
       pen: l.pen,
@@ -863,6 +894,76 @@ export class Editor {
     liveCtx.globalAlpha = l.opacity;
     liveCtx.fillStyle = displayColor(l.color, this.dark);
     liveCtx.fill(outlineToPath(strokeOutline(temp, false)));
+    liveCtx.globalAlpha = 1;
+  }
+
+  // ---- laser and hover ---------------------------------------------------
+
+  /** Fading laser trails; keeps frames coming while any are visible. */
+  private drawLaser(): void {
+    const now = performance.now();
+    if (this.live?.tool === 'laser') this.laser.hold(now);
+    const trails = this.laser.strokesAt(now);
+    for (const { points, alpha } of trails) this.fillLaser(points, alpha);
+    if (trails.length) {
+      this.liveDirty = true;
+      this.schedule();
+    }
+  }
+
+  /** A laser line: constant on-screen width, a soft glow, drawn in screen space. */
+  private fillLaser(points: number[], alpha: number): void {
+    const { liveCtx, dpr } = this.layers;
+    const z = this.view.zoom;
+    const screen = new Float32Array(points.length);
+    for (let i = 0; i < points.length; i += 4) {
+      screen[i] = (points[i]! - this.view.x) * z;
+      screen[i + 1] = (points[i + 1]! - this.view.y) * z;
+      screen[i + 2] = 0.5;
+      screen[i + 3] = points[i + 3]!;
+    }
+    const temp = { tool: 'pen', pen: 'mono', size: LASER_WIDTH_PX, points: screen } as Stroke;
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    liveCtx.globalAlpha = alpha;
+    liveCtx.shadowColor = LASER_COLOR;
+    liveCtx.shadowBlur = 12 * dpr;
+    liveCtx.fillStyle = LASER_COLOR;
+    liveCtx.fill(outlineToPath(strokeOutline(temp)));
+    liveCtx.shadowBlur = 0;
+    liveCtx.globalAlpha = 1;
+  }
+
+  private onHover(s: Sample | null): void {
+    this.hoverAt = s;
+    if (this.hoverTimer) clearTimeout(this.hoverTimer);
+    // Safari doesn't always send pointerleave when the Pencil lifts away; hide after a quiet spell
+    if (s) this.hoverTimer = setTimeout(() => this.onHover(null), HOVER_HIDE_MS);
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** Where the Pencil will land: the tool's footprint at the tip. */
+  private drawHover(s: Sample): void {
+    const { liveCtx, dpr } = this.layers;
+    const t = this.tools.tool.peek();
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (t === 'eraser') return this.drawEraserCircle(s.x, s.y);
+    if (t === 'lasso') return;
+    liveCtx.beginPath();
+    if (t === 'laser') {
+      liveCtx.fillStyle = LASER_COLOR;
+      liveCtx.globalAlpha = 0.8;
+      liveCtx.arc(s.x, s.y, LASER_WIDTH_PX / 2 + 1, 0, Math.PI * 2);
+      liveCtx.fill();
+      liveCtx.globalAlpha = 1;
+      return;
+    }
+    const ink = this.tools.ink[t].peek();
+    liveCtx.lineWidth = 1;
+    liveCtx.strokeStyle = displayColor(ink.color, this.dark);
+    liveCtx.globalAlpha = 0.7;
+    liveCtx.arc(s.x, s.y, Math.max(2, (ink.size * this.view.zoom) / 2), 0, Math.PI * 2);
+    liveCtx.stroke();
     liveCtx.globalAlpha = 1;
   }
 
@@ -978,6 +1079,7 @@ export class Editor {
       undo: () => this.undo(),
       selectionCount: () => this.sel?.ids.length ?? 0,
       setLasso: (mode: 'free' | 'rect') => (this.tools.lasso.value = { mode }),
+      setLaserDelay: (delayMs: number) => (this.tools.laser.value = { delayMs }),
       setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }

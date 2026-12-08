@@ -169,3 +169,53 @@ test('duplicate, and copy then paste where the lasso taps', async ({ page }) => 
   const xs = pasted.points.filter((_, i) => i % 4 === 0);
   expect((Math.min(...xs) + Math.max(...xs)) / 2).toBeGreaterThan(300); // centred near the tap
 });
+
+/** How many non-transparent pixels the live layer has in a CSS-px box. */
+async function liveInk(page: Page, x0: number, y0: number, x1: number, y1: number): Promise<number> {
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  return page.evaluate(
+    ({ x0, y0, x1, y1 }) => {
+      const c = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const k = c.width / c.getBoundingClientRect().width;
+      const d = c.getContext('2d')!.getImageData(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i]! > 0) n++;
+      return n;
+    },
+    { x0, y0, x1, y1 },
+  );
+}
+
+test('laser ink shows, is never saved, and fades after the delay', async ({ page }) => {
+  await hook(page, (h) => {
+    h.setLaserDelay(1000);
+    h.setTool('laser');
+  });
+  await drawPen(page, line(100, 300, 400, 300, 20));
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+  expect(await liveInk(page, 90, 280, 410, 320)).toBeGreaterThan(50);
+  await page.waitForTimeout(1600); // 1 s delay + 400 ms fade
+  expect(await liveInk(page, 90, 280, 410, 320)).toBe(0);
+});
+
+test('a hovering pencil shows where it will draw, then hides', async ({ page }) => {
+  await hook(page, (h) => h.setInk('ballpoint', { size: 6 }));
+  // a true hover: a pen move with no buttons pressed
+  await page.evaluate(() => {
+    const el = document.querySelector('canvas[data-layer="live"]')!;
+    const r = el.getBoundingClientRect();
+    el.dispatchEvent(
+      new PointerEvent('pointermove', {
+        bubbles: true,
+        pointerType: 'pen',
+        pointerId: 4,
+        clientX: r.left + 300,
+        clientY: r.top + 300,
+        buttons: 0,
+      }),
+    );
+  });
+  expect(await liveInk(page, 280, 280, 320, 320)).toBeGreaterThan(0);
+  await page.waitForTimeout(450);
+  expect(await liveInk(page, 280, 280, 320, 320)).toBe(0);
+});

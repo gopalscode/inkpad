@@ -15,6 +15,8 @@ export interface RouterHandlers {
   strokeEnd(): void;
   strokeCancel(): void;
   gesture(ev: GestureEvent): void;
+  /** A Pencil hovering above the screen (iPad Pro), or null when it leaves or touches down. */
+  hover?(s: Sample | null): void;
 }
 
 type AltitudeEvent = PointerEvent & { altitudeAngle?: number };
@@ -49,6 +51,7 @@ export class PointerRouter {
       ['pointermove', this.onMove],
       ['pointerup', this.onUp],
       ['pointercancel', this.onCancel],
+      ['pointerleave', this.onLeave],
     ];
     for (const [type, fn] of this.listeners) el.addEventListener(type, fn as EventListener);
   }
@@ -129,6 +132,7 @@ export class PointerRouter {
     if (e.button > 0 && e.pointerType === 'mouse') return;
     if (this.drawingId !== null) return;
     if (e.pointerType === 'pen') {
+      this.h.hover?.(null);
       this.penDown = true;
       this.lastPenT = this.now();
       for (const id of this.gestures.ids()) {
@@ -142,6 +146,12 @@ export class PointerRouter {
 
   private onMove = (e: PointerEvent): void => {
     if (e.pointerType === 'pen') this.lastPenT = this.now();
+    if (e.pointerType === 'pen' && e.buttons === 0 && this.drawingId === null) {
+      const r = this.el.getBoundingClientRect();
+      this.rect = { left: r.left, top: r.top };
+      this.h.hover?.(this.sample(e));
+      return;
+    }
     if (e.pointerId === this.drawingId) {
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       const events = coalesced.length ? coalesced : [e];
@@ -175,6 +185,10 @@ export class PointerRouter {
       if (this.ignored.delete(e.pointerId)) return;
       this.gestures.cancel(e.pointerId);
     }
+  };
+
+  private onLeave = (e: PointerEvent): void => {
+    if (e.pointerType === 'pen' && e.pointerId !== this.drawingId) this.h.hover?.(null);
   };
 
   private finishDrawing(): void {
