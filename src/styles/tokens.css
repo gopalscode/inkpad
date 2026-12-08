@@ -1,0 +1,45 @@
+@font-face {
+  font-family: 'Inter';
+  src: url('/inkpad/fonts/inter-var.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --font-ui: 'Inter', system-ui, -apple-system, sans-serif;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-1: 6px;
+  --radius-2: 10px;
+  --hit: 44px;
+  --bar-h: 56px;
+
+  --paper: #fbfaf7;
+  --chrome: #f3f2ee;
+  --chrome-line: #dddbd4;
+  --text: #1f2023;
+  --text-muted: #5d5f63;
+  --accent: #2f5bd3;
+  --accent-soft: #e4eafa;
+  --ink-default: #1a1c1f;
+  --danger: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1c1d1f;
+    --chrome: #242528;
+    --chrome-line: #38393d;
+    --text: #ecebe7;
+    --text-muted: #a3a29e;
+    --accent: #e0a04a;
+    --accent-soft: #3a3226;
+    --ink-default: #e8e6e1;
+    --danger: #f2b8b5;
+  }
+}
