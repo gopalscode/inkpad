@@ -9,6 +9,8 @@ interface Op {
   pageId: ID;
   cmd: Command;
   history: PersistedHistory;
+  /** Resulting strokes for transform and style commands. */
+  puts: Stroke[];
   done: boolean;
 }
 
@@ -21,6 +23,7 @@ export interface PageRepoOptions {
 }
 
 const VIEW_KEY = 'view';
+const TOOLS_KEY = 'tools';
 const MAX_BACKOFF_MS = 30_000;
 
 function isConnectionError(err: unknown): boolean {
@@ -107,8 +110,13 @@ export class PageRepo {
     return rec ? { entries: rec.entries, cursor: rec.cursor } : { entries: [], cursor: 0 };
   }
 
-  apply(pageId: ID, cmd: Command, history: PersistedHistory): void {
-    const op: Op = { seq: ++this.seq, pageId, cmd, history, done: false };
+  /**
+   * Save one command. transform and style commands are compact in history, so the caller also
+   * passes the resulting strokes (puts): writing them is idempotent, so a replay can't apply a move
+   * twice.
+   */
+  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Stroke[] = []): void {
+    const op: Op = { seq: ++this.seq, pageId, cmd, history, puts, done: false };
     this.unconfirmed.push(op);
     this.onStatus(this.recovering ? 'error' : 'saving');
     if (this.recovering) return;
@@ -134,11 +142,11 @@ export class PageRepo {
     );
   }
 
-  private startTransaction({ pageId, cmd, history }: Op): Promise<void> {
+  private startTransaction({ pageId, cmd, history, puts }: Op): Promise<void> {
     const tx = this.conn.transaction(['strokes', 'undo', 'pages'], 'readwrite');
     const strokes = tx.objectStore('strokes');
-    const toDelete = cmd.type === 'add' ? [] : cmd.type === 'remove' ? cmd.strokes : cmd.removed;
-    const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : [];
+    const toDelete = cmd.type === 'remove' ? cmd.strokes : cmd.type === 'replace' ? cmd.removed : [];
+    const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : puts;
     // request failures surface through tx.done; swallow them per request to avoid unhandled rejections
     const quiet = (p: Promise<unknown>) => void p.catch(() => {});
     for (const s of toDelete) quiet(strokes.delete(s.id));
@@ -269,6 +277,23 @@ export class PageRepo {
     } catch {
       /* the next save or a reconnect will write it */
     }
+  }
+
+  /** Tool picker settings (ToolState.toJSON). Best effort, like the view. */
+  async saveTools(v: unknown): Promise<void> {
+    if (!this.db) return;
+    try {
+      await this.db.put('settings', { key: TOOLS_KEY, value: v });
+    } catch {
+      /* the next change writes it again */
+    }
+  }
+
+  /** Raw stored value; ToolState.fromJSON validates it. */
+  async loadTools(): Promise<unknown> {
+    if (!this.db) return null;
+    const rec = await this.db.get('settings', TOOLS_KEY);
+    return rec?.value ?? null;
   }
 
   async loadView(): Promise<ViewState | null> {

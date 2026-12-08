@@ -46,6 +46,7 @@ beforeEach(() => {
     strokeEnd: vi.fn(),
     strokeCancel: vi.fn(),
     gesture: vi.fn(),
+    hover: vi.fn(),
   };
   clock = 10_000;
   router = new PointerRouter(el, h as unknown as RouterHandlers, {
@@ -59,6 +60,22 @@ afterEach(() => {
 });
 
 describe('PointerRouter', () => {
+  it('a hovering pencil reports where it is, and null when it leaves', () => {
+    fire('pointermove', { pointerType: 'pen', pointerId: 1, clientX: 30, clientY: 40, buttons: 0 });
+    expect(h.hover).toHaveBeenLastCalledWith(expect.objectContaining({ x: 30, y: 40 }));
+    fire('pointerleave', { pointerType: 'pen', pointerId: 1, clientX: 30, clientY: 40, buttons: 0 });
+    expect(h.hover).toHaveBeenLastCalledWith(null);
+  });
+
+  it('hover stops while drawing and a mouse never hovers', () => {
+    pen('pointerdown');
+    expect(h.hover).toHaveBeenLastCalledWith(null);
+    vi.mocked(h.hover!).mockClear();
+    pen('pointermove', 20, 20);
+    fire('pointermove', { pointerType: 'mouse', pointerId: 3, clientX: 5, clientY: 5, buttons: 0 });
+    expect(h.hover).not.toHaveBeenCalled();
+  });
+
   it('pen draws a stroke', () => {
     pen('pointerdown');
     pen('pointermove', 20, 20, 0.8);
@@ -156,5 +173,77 @@ describe('PointerRouter', () => {
     touch('pointerup', 7);
     touch('pointerup', 8);
     expect(h.gesture).toHaveBeenCalledWith({ type: 'undo' });
+  });
+});
+
+describe('PointerRouter hold', () => {
+  let session: { move: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+  let hold: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    router.destroy();
+    session = { move: vi.fn(), end: vi.fn() };
+    hold = vi.fn(() => session);
+    router = new PointerRouter(el, { ...h, hold } as unknown as RouterHandlers, {
+      drawWithFinger: () => finger,
+      now: () => clock,
+    });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const wait = (ms: number) => {
+    clock += ms;
+    vi.advanceTimersByTime(ms);
+  };
+
+  it('a pen held still for 450 ms hands the rest of the contact to the hold session', () => {
+    pen('pointerdown', 100, 100);
+    pen('pointermove', 103, 102);
+    wait(440);
+    expect(hold).not.toHaveBeenCalled();
+    wait(20);
+    expect(hold).toHaveBeenCalledOnce();
+    expect(hold).toHaveBeenCalledWith(expect.objectContaining({ x: 100, y: 100 }));
+    h.strokeMove.mockClear();
+    pen('pointermove', 160, 100);
+    pen('pointerup', 160, 100);
+    expect(session.move).toHaveBeenCalledWith(expect.objectContaining({ x: 160, y: 100 }));
+    expect(session.end).toHaveBeenCalledWith(expect.objectContaining({ x: 160, y: 100 }));
+    expect(h.strokeMove).not.toHaveBeenCalled();
+    expect(h.strokeEnd).not.toHaveBeenCalled();
+  });
+
+  it('moving more than 6 px, or lifting, before 450 ms never fires', () => {
+    pen('pointerdown', 100, 100);
+    pen('pointermove', 108, 100);
+    pen('pointermove', 100, 100);
+    wait(600);
+    pen('pointerup', 100, 100);
+    pen('pointerdown', 100, 100);
+    wait(200);
+    pen('pointerup', 100, 100);
+    wait(600);
+    expect(hold).not.toHaveBeenCalled();
+    expect(h.strokeEnd).toHaveBeenCalledTimes(2);
+  });
+
+  it('when the handler declines, the stroke carries on as normal', () => {
+    hold.mockReturnValue(null);
+    pen('pointerdown', 100, 100);
+    wait(500);
+    expect(hold).toHaveBeenCalledOnce();
+    pen('pointermove', 150, 100);
+    pen('pointerup', 150, 100);
+    expect(h.strokeMove).toHaveBeenCalled();
+    expect(h.strokeEnd).toHaveBeenCalledOnce();
+  });
+
+  it('a cancelled contact ends the hold session too', () => {
+    pen('pointerdown', 100, 100);
+    wait(500);
+    pen('pointercancel', 100, 100);
+    expect(session.end).toHaveBeenCalledOnce();
+    expect(h.strokeCancel).not.toHaveBeenCalled();
   });
 });

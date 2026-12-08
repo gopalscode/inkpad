@@ -89,3 +89,17 @@ export function capturePressure(pen: PenKind, pressure: number, altitude?: numbe
   const tiltAmount = 1 - Math.min(Math.max(altitude / (Math.PI / 2), 0), 1);
   return Math.min(1, p * (1 + preset.tilt * tiltAmount));
 }
+
+/** Highlighter: an even chisel line with flat ends; pressure and tilt don't change its width. */
+export function highlighterOptions(size: number, last: boolean): StrokeOptions {
+  return {
+    size,
+    thinning: 0,
+    smoothing: 0.6,
+    streamline: 0.5,
+    simulatePressure: false,
+    start: { taper: 0, cap: false },
+    end: { taper: 0, cap: false },
+    last,
+  };
+}

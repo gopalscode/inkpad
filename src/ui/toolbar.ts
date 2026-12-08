@@ -2,9 +2,30 @@ import { createElement, Redo2, Undo2, type IconNode } from 'lucide';
 import { penArt } from './penArt';
 import { effect, type Signal } from '../app/signal';
 import type { Editor } from '../editor/editor';
-import { PEN_ORDER, PEN_PRESETS } from '../ink/pens';
-import type { PenKind } from '../model/types';
+import { PEN_PRESETS } from '../ink/pens';
+import { displayColor } from '../tools/palette';
+import { INK_TOOLS, TOOL_IDS, type InkToolId, type ToolId } from '../tools/state';
 import type { SaveStatus } from '../storage/repo';
+import { closePopover, openPopover, popoverAnchor } from './popover';
+import { toolOptions } from './toolOptions';
+import { colorPicker } from './colorPicker';
+
+export const TOOL_LABELS: Record<ToolId, string> = {
+  ballpoint: PEN_PRESETS.ballpoint.label,
+  fountain: PEN_PRESETS.fountain.label,
+  brush: PEN_PRESETS.brush.label,
+  mono: PEN_PRESETS.mono.label,
+  highlighter: 'Highlighter',
+  eraser: 'Eraser',
+  lasso: 'Lasso',
+  laser: 'Laser pointer',
+};
+
+/** Single-key shortcuts, as on a hardware keyboard with Notes. */
+const KEYS: Record<string, ToolId> = { b: 'ballpoint', h: 'highlighter', e: 'eraser', l: 'lasso' };
+
+const isInk = (t: ToolId): t is InkToolId => (INK_TOOLS as string[]).includes(t);
+const dark = matchMedia('(prefers-color-scheme: dark)');
 
 function icon(node: IconNode): SVGElement {
   return createElement(node, { width: 20, height: 20, 'stroke-width': 1.5, 'aria-hidden': 'true' });
@@ -21,8 +42,12 @@ function button(label: string, child: Node, onClick: () => void, extraClass = ''
   return b;
 }
 
-/** Top bar: pens in the centre, size, undo/redo and the save state. */
+/**
+ * Top bar. The centre is a tray of every tool; tapping the tool already in hand opens its options.
+ * Next to it, the colour circle opens the palette for the current ink, or recolours a selection.
+ */
 export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Signal<SaveStatus>): () => void {
+  const { tools } = editor;
   const bar = document.createElement('header');
   bar.className = 'toolbar';
   bar.setAttribute('role', 'toolbar');
@@ -37,51 +62,58 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
 
   const center = document.createElement('div');
   center.className = 'tb-group tb-center';
-  const penButtons = new Map<PenKind, HTMLButtonElement>();
   const tray = document.createElement('div');
   tray.className = 'pen-tray';
-  center.appendChild(tray);
-  for (const p of PEN_ORDER) {
-    const b = button(PEN_PRESETS[p].label, penArt(p), () => editor.setPen(p), 'tb-pen');
-    b.dataset.pen = p;
-    penButtons.set(p, b);
+  const toolButtons = new Map<ToolId, HTMLButtonElement>();
+  for (const t of TOOL_IDS) {
+    const b = button(TOOL_LABELS[t], penArt(t), () => pickTool(t, b), 'tb-pen');
+    b.dataset.tool = t;
+    b.setAttribute('aria-haspopup', 'dialog');
+    toolButtons.set(t, b);
     tray.appendChild(b);
   }
+  center.appendChild(tray);
   const divider = document.createElement('span');
   divider.className = 'tb-divider';
   center.appendChild(divider);
 
-  // size: five preset dots plus a slider in a popover
-  const dot = document.createElement('span');
-  dot.className = 'size-dot';
-  const sizeBtn = button('Pen size', dot, () => togglePopover(), 'tb-size');
-  sizeBtn.setAttribute('aria-haspopup', 'true');
-  sizeBtn.setAttribute('aria-expanded', 'false');
-  center.appendChild(sizeBtn);
+  const swatch = document.createElement('span');
+  swatch.className = 'color-dot';
+  const colorBtn = button('Colour', swatch, () => openColors(), 'tb-color');
+  colorBtn.setAttribute('aria-haspopup', 'dialog');
+  colorBtn.setAttribute('aria-expanded', 'false');
+  center.appendChild(colorBtn);
 
-  const pop = document.createElement('div');
-  pop.className = 'size-pop';
-  pop.hidden = true;
-  const presets = document.createElement('div');
-  presets.className = 'size-presets';
-  const slider = document.createElement('input');
-  slider.type = 'range';
-  slider.step = '0.5';
-  slider.setAttribute('aria-label', 'Pen size');
-  slider.addEventListener('input', () => editor.setSize(Number(slider.value)));
-  pop.append(presets, slider);
-  center.appendChild(pop);
-
-  function togglePopover(force?: boolean) {
-    const open = force ?? pop.hidden;
-    pop.hidden = !open;
-    sizeBtn.setAttribute('aria-expanded', String(open));
+  function pickTool(t: ToolId, b: HTMLButtonElement) {
+    if (tools.tool.peek() !== t) {
+      closePopover();
+      tools.select(t);
+      return;
+    }
+    if (popoverAnchor() === b) closePopover();
+    else openPopover(b, toolOptions(editor, t), `${TOOL_LABELS[t]} options`);
   }
-  const closeOnOutside = (e: PointerEvent) => {
-    if (!pop.hidden && !pop.contains(e.target as Node) && !sizeBtn.contains(e.target as Node))
-      togglePopover(false);
+
+  /** What the colour circle edits right now: a selection, the ink tool in hand, or nothing. */
+  const colorTarget = (): InkToolId | 'selection' | null => {
+    const t = tools.tool.value;
+    if (t === 'lasso') return (editor.selection.value?.count ?? 0) > 0 ? 'selection' : null;
+    return isInk(t) ? t : null;
   };
-  document.addEventListener('pointerdown', closeOnOutside);
+
+  function openColors() {
+    if (popoverAnchor() === colorBtn) return closePopover();
+    const target = colorTarget();
+    if (!target) return;
+    const initial =
+      target === 'selection' ? (editor.selectionColor() ?? tools.ink.ballpoint.peek().color) : tools.ink[target].peek().color;
+    const picker = colorPicker(tools, initial, (c, final) => {
+      // a selection is restyled once per choice, so a drag through the hues is one undo step
+      if (target !== 'selection') tools.setInk(target, { color: c });
+      else if (final) editor.restyleSelection({ color: c });
+    });
+    openPopover(colorBtn, picker, 'Colour');
+  }
 
   const right = document.createElement('div');
   right.className = 'tb-group tb-right';
@@ -97,33 +129,53 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   bar.append(left, center, right);
   host.prepend(bar);
 
+  const onKey = (e: KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const el = e.target as HTMLElement | null;
+    if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+    const k = e.key.toLowerCase();
+    const tool = KEYS[k];
+    if (tool) {
+      closePopover();
+      tools.select(tool);
+      return;
+    }
+    if (k !== '[' && k !== ']') return;
+    const t = tools.tool.peek();
+    if (t === 'eraser') {
+      const er = tools.eraser.peek();
+      tools.eraser.value = { ...er, size: Math.min(64, Math.max(4, er.size + (k === ']' ? 4 : -4))) };
+    } else if (isInk(t)) {
+      const s = tools.ink[t].peek().size;
+      tools.setInk(t, { size: Math.max(0.5, Math.round((k === ']' ? s * 1.25 : s / 1.25) * 2) / 2) });
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  const repaint = () => paintTips();
+  dark.addEventListener('change', repaint);
+
+  /** Each tool's tip shows its own colour, adapted to the theme like the ink itself. */
+  function paintTips() {
+    for (const t of INK_TOOLS) {
+      const c = displayColor(tools.ink[t].value.color, dark.matches);
+      toolButtons.get(t)!.style.setProperty('--tip', c);
+    }
+  }
+
   const stops = [
     effect(() => {
-      const current = editor.pen.value;
-      for (const [p, b] of penButtons) b.setAttribute('aria-pressed', String(p === current));
-      const sizes = PEN_PRESETS[current].sizes;
-      slider.min = String(sizes[0] / 2);
-      slider.max = String(sizes[4] * 2);
-      presets.replaceChildren(
-        ...sizes.map((s, i) => {
-          const d = document.createElement('span');
-          d.className = 'size-dot';
-          d.style.setProperty('--d', `${Math.min(4 + s * 1.6, 26)}px`);
-          const b = button(`Size ${i + 1}`, d, () => {
-            editor.setSize(s);
-            togglePopover(false);
-          });
-          b.dataset.size = String(s);
-          return b;
-        }),
-      );
+      const current = tools.tool.value;
+      for (const [t, b] of toolButtons) b.setAttribute('aria-pressed', String(t === current));
     }),
+    effect(paintTips),
     effect(() => {
-      const s = editor.size.value;
-      slider.value = String(s);
-      dot.style.setProperty('--d', `${Math.min(4 + s * 1.6, 26)}px`);
-      for (const b of presets.querySelectorAll<HTMLButtonElement>('button'))
-        b.setAttribute('aria-pressed', String(Number(b.dataset.size) === s));
+      const target = colorTarget();
+      colorBtn.disabled = !target;
+      const c = !target ? null : target === 'selection' ? editor.selectionColor() : tools.ink[target].value.color;
+      swatch.style.setProperty('--c', c ? displayColor(c, dark.matches) : 'transparent');
+      colorBtn.dataset.target = target ?? 'none';
+      colorBtn.toggleAttribute('data-mixed', target === 'selection' && !c);
+      if (!target && popoverAnchor() === colorBtn) closePopover();
     }),
     effect(() => {
       zoomText.textContent = `${Math.round(editor.zoom.value * 100)}%`;
@@ -141,7 +193,9 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
 
   return () => {
     stops.forEach((s) => s());
-    document.removeEventListener('pointerdown', closeOnOutside);
+    closePopover();
+    document.removeEventListener('keydown', onKey);
+    dark.removeEventListener('change', repaint);
     bar.remove();
   };
 }

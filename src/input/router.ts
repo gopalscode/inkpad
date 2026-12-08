@@ -1,4 +1,5 @@
 import { GestureRecognizer, type GestureEvent } from './gestures';
+import { HoldDetector } from './hold';
 
 /** Element-relative CSS px. alt is the Pencil altitude in radians when the device reports it. */
 export interface Sample {
@@ -15,6 +16,19 @@ export interface RouterHandlers {
   strokeEnd(): void;
   strokeCancel(): void;
   gesture(ev: GestureEvent): void;
+  /** A Pencil hovering above the screen (iPad Pro), or null when it leaves or touches down. */
+  hover?(s: Sample | null): void;
+  /**
+   * The Pencil has been held still where it touched down. Return a session to take over the rest
+   * of that contact (the stroke so far is the handler's to cancel), or null to keep drawing.
+   */
+  hold?(s: Sample): HoldSession | null;
+}
+
+/** Receives the rest of a pen contact after a hold was accepted. */
+export interface HoldSession {
+  move(s: Sample): void;
+  end(s: Sample): void;
 }
 
 type AltitudeEvent = PointerEvent & { altitudeAngle?: number };
@@ -37,6 +51,11 @@ export class PointerRouter {
   private ignored = new Set<number>();
   private gestures = new GestureRecognizer();
   private rect = { left: 0, top: 0 };
+  private readonly holdDetector: HoldDetector;
+  private holdTimer: ReturnType<typeof setTimeout> | null = null;
+  private holdAt: Sample | null = null;
+  private lastPenSample: Sample | null = null;
+  private held: HoldSession | null = null;
   private readonly listeners: [string, (e: PointerEvent) => void][];
 
   constructor(
@@ -44,11 +63,13 @@ export class PointerRouter {
     private h: RouterHandlers,
     private opts: { drawWithFinger: () => boolean; now?: () => number },
   ) {
+    this.holdDetector = new HoldDetector({ now: () => this.now() });
     this.listeners = [
       ['pointerdown', this.onDown],
       ['pointermove', this.onMove],
       ['pointerup', this.onUp],
       ['pointercancel', this.onCancel],
+      ['pointerleave', this.onLeave],
     ];
     for (const [type, fn] of this.listeners) el.addEventListener(type, fn as EventListener);
   }
@@ -67,6 +88,7 @@ export class PointerRouter {
    * stroke in progress, which would otherwise leave the router believing the pen is still down.
    */
   reset(): void {
+    this.stopHold();
     if (this.drawingId !== null) {
       this.drawingId = this.drawingType = null;
       this.h.strokeCancel();
@@ -77,6 +99,7 @@ export class PointerRouter {
   }
 
   destroy(): void {
+    this.stopHold();
     for (const [type, fn] of this.listeners) this.el.removeEventListener(type, fn as EventListener);
   }
 
@@ -99,7 +122,32 @@ export class PointerRouter {
     } catch {
       /* not supported for synthetic events */
     }
-    this.h.strokeStart(this.sample(e), e);
+    const s = this.sample(e);
+    this.h.strokeStart(s, e);
+    if (e.pointerType === 'pen' && this.h.hold) {
+      this.holdAt = this.lastPenSample = s;
+      this.holdDetector.down(s);
+      this.armHoldTimer();
+    }
+  }
+
+  private armHoldTimer(): void {
+    this.holdTimer = setTimeout(() => {
+      this.holdTimer = null;
+      if (this.drawingId === null || !this.holdAt) return;
+      if (this.holdDetector.fire()) {
+        this.held = this.h.hold?.(this.holdAt) ?? null;
+        this.holdAt = null;
+      } else if (this.holdDetector.remaining() > 0) this.armHoldTimer();
+    }, this.holdDetector.remaining());
+  }
+
+  private stopHold(): void {
+    if (this.holdTimer !== null) clearTimeout(this.holdTimer);
+    this.holdTimer = null;
+    this.holdDetector.up();
+    this.holdAt = null;
+    this.held = null;
   }
 
   private emit(events: GestureEvent[]): void {
@@ -129,6 +177,7 @@ export class PointerRouter {
     if (e.button > 0 && e.pointerType === 'mouse') return;
     if (this.drawingId !== null) return;
     if (e.pointerType === 'pen') {
+      this.h.hover?.(null);
       this.penDown = true;
       this.lastPenT = this.now();
       for (const id of this.gestures.ids()) {
@@ -142,7 +191,18 @@ export class PointerRouter {
 
   private onMove = (e: PointerEvent): void => {
     if (e.pointerType === 'pen') this.lastPenT = this.now();
+    if (e.pointerType === 'pen' && e.buttons === 0 && this.drawingId === null) {
+      const r = this.el.getBoundingClientRect();
+      this.rect = { left: r.left, top: r.top };
+      this.h.hover?.(this.sample(e));
+      return;
+    }
+    if (e.pointerId === this.drawingId && this.held) {
+      this.held.move((this.lastPenSample = this.sample(e)));
+      return;
+    }
     if (e.pointerId === this.drawingId) {
+      if (this.drawingType === 'pen') this.holdDetector.move((this.lastPenSample = this.sample(e)));
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       const events = coalesced.length ? coalesced : [e];
       this.h.strokeMove(events.map((ev) => this.sample(ev)));
@@ -154,6 +214,12 @@ export class PointerRouter {
   };
 
   private onUp = (e: PointerEvent): void => {
+    if (e.pointerId === this.drawingId && this.held) {
+      const session = this.held;
+      this.finishDrawing();
+      session.end(this.sample(e));
+      return;
+    }
     if (e.pointerId === this.drawingId) {
       this.finishDrawing();
       this.h.strokeEnd();
@@ -166,6 +232,13 @@ export class PointerRouter {
   };
 
   private onCancel = (e: PointerEvent): void => {
+    if (e.pointerId === this.drawingId && this.held) {
+      const session = this.held;
+      const last = this.lastPenSample ?? this.sample(e);
+      this.finishDrawing();
+      session.end(last);
+      return;
+    }
     if (e.pointerId === this.drawingId) {
       this.finishDrawing();
       this.h.strokeCancel();
@@ -177,7 +250,12 @@ export class PointerRouter {
     }
   };
 
+  private onLeave = (e: PointerEvent): void => {
+    if (e.pointerType === 'pen' && e.pointerId !== this.drawingId) this.h.hover?.(null);
+  };
+
   private finishDrawing(): void {
+    this.stopHold();
     if (this.drawingType === 'pen') {
       this.penDown = false;
       this.lastPenT = this.now();

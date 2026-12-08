@@ -1,10 +1,13 @@
 import './styles/tokens.css';
 import './styles/base.css';
 import './styles/toolbar.css';
-import { signal } from './app/signal';
+import { effect, signal } from './app/signal';
+import { INK_TOOLS, ToolState } from './tools/state';
 import { parseRoute } from './app/route';
 import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
+import { mountSelectionBar } from './ui/selectionBar';
+import { mountHoldRing } from './ui/holdRing';
 import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
@@ -45,6 +48,20 @@ async function boot(): Promise<void> {
   }
   const { notebookId, pageId } = ids;
 
+  const storedTools = db ? await repo.loadTools() : null;
+  const tools = ToolState.fromJSON(storedTools);
+  // an M1 install remembered its pen in the view
+  if (storedTools === null && restore?.pen) tools.select(restore.pen);
+  let toolsTimer: ReturnType<typeof setTimeout> | undefined;
+  effect(() => {
+    // read every setting so any change re-runs this, then save once things settle
+    for (const s of [tools.tool, tools.eraser, tools.lasso, tools.laser, tools.recents, tools.favourites])
+      void s.value;
+    for (const t of INK_TOOLS) void tools.ink[t].value;
+    clearTimeout(toolsTimer);
+    toolsTimer = setTimeout(() => void repo.saveTools(tools.toJSON()), 300);
+  });
+
   const editor = new Editor(
     app,
     repo,
@@ -52,13 +69,15 @@ async function boot(): Promise<void> {
       notebookId,
       pageId,
       view: restore ? { x: restore.x, y: restore.y, zoom: restore.zoom } : { x: 0, y: 0, zoom: 1 },
-      pen: restore?.pen ?? 'ballpoint',
+      tools,
       strokes,
       history,
     },
     { drawWithFinger: () => false, saveStatus },
   );
   mountToolbar(app, editor, saveStatus);
+  mountSelectionBar(editor);
+  mountHoldRing(editor);
   if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }
