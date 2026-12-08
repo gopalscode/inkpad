@@ -4,12 +4,19 @@ import { SpatialGrid } from '../canvas/grid';
 import { createLayers, type Layers } from '../canvas/layers';
 import { TileCache } from '../canvas/tiles';
 import { panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
-import { cachedOutline, dropOutline, outlinePath, outlineToPath, strokeOutline } from '../ink/outline';
+import {
+  cachedOutline,
+  dropOutline,
+  inkBBox,
+  outlinePath,
+  outlineToPath,
+  strokeOutline,
+} from '../ink/outline';
 import { capturePressure, PEN_PRESETS } from '../ink/pens';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type Sample } from '../input/router';
 import { History } from '../model/history';
-import { strokeBBox, type BBox, type Command, type ID, type PenKind, type Stroke } from '../model/types';
+import { type BBox, type Command, type ID, type PenKind, type Stroke } from '../model/types';
 import { ulid } from '../model/ulid';
 import type { PageRepo, SaveStatus } from '../storage/repo';
 
@@ -22,7 +29,10 @@ export interface EditorInit {
   history: { entries: Command[]; cursor: number };
 }
 
-const TILE_BUDGET_BYTES = 256 * 1024 * 1024;
+/** iPad Safari kills tabs well before 256 MB of canvas; 96 MB is ~384 tiles, about 4 screens. */
+const TILE_BUDGET_BYTES = 96 * 1024 * 1024;
+/** A fit this soon after a gesture undo is the second tap of a double tap. */
+const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
 
 interface LiveStroke {
@@ -54,6 +64,7 @@ export class Editor {
   private layers: Layers;
   private stage: HTMLElement;
   private router: PointerRouter;
+  private gestureUndoAt = -Infinity;
   private strokes = new Map<ID, Stroke>();
   private grid = new SpatialGrid(256);
   private tiles!: TileCache;
@@ -151,9 +162,10 @@ export class Editor {
     this.size.value = s;
   }
 
-  undo(): void {
+  undo(): boolean {
     const cmd = this.history.undo();
     if (cmd) this.applyCommand(cmd);
+    return cmd !== undefined && cmd !== null;
   }
 
   redo(): void {
@@ -223,10 +235,12 @@ export class Editor {
       size: live.size,
       opacity: 1,
       points,
-      bbox: strokeBBox(points, live.size * 1.5),
+      bbox: [0, 0, 0, 0],
       z: ++this.maxZ,
       createdAt: Date.now(),
     };
+    // bounds of what is actually drawn: pressure and tilt can make the outline wider than size
+    stroke.bbox = inkBBox(stroke);
     const cmd: Command = { type: 'add', strokes: [stroke] };
     this.history.push(cmd);
     // durability first: the transaction is opened before anything else happens
@@ -283,10 +297,14 @@ export class Editor {
   private onGesture(g: GestureEvent): void {
     switch (g.type) {
       case 'undo':
-        return this.undo();
+        this.gestureUndoAt = this.undo() ? performance.now() : -Infinity;
+        return;
       case 'redo':
         return this.redo();
       case 'fit':
+        // A double tap's first tap was read as undo before the second arrived: put that step back.
+        if (performance.now() - this.gestureUndoAt < FIT_REVERTS_UNDO_MS) this.redo();
+        this.gestureUndoAt = -Infinity;
         return this.fit();
       case 'pan':
         return this.setView(panBy(this.view, g.dx, g.dy));
@@ -345,7 +363,10 @@ export class Editor {
     if (e.type === 'pagehide' || document.visibilityState === 'hidden') {
       this.viewDirty = true;
       this.saveViewIfDirty();
-      void this.repo.flush();
+      // a stroke whose pointerup iOS swallowed while hiding would leave the pen "down" forever
+      this.router.reset();
+      // the app may be killed while hidden: retry any failed saves now instead of after backoff
+      this.repo.retryNow();
     }
   };
 

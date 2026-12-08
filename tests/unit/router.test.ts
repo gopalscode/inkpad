@@ -5,6 +5,7 @@ let el: HTMLElement;
 let h: { [K in keyof RouterHandlers]: ReturnType<typeof vi.fn> };
 let router: PointerRouter;
 let finger = false;
+let clock = 0;
 
 function fire(type: string, init: PointerEventInit) {
   el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, ...init }));
@@ -18,8 +19,22 @@ const pen = (type: string, x = 10, y = 10, pressure = 0.5) =>
     pressure,
     buttons: type === 'pointerup' ? 0 : 1,
   });
-const touch = (type: string, id: number, x = 50, y = 50) =>
-  fire(type, { pointerType: 'touch', pointerId: id, clientX: x, clientY: y, pressure: 0.5 });
+const touch = (type: string, id: number, x = 50, y = 50, size = 10) =>
+  fire(type, {
+    pointerType: 'touch',
+    pointerId: id,
+    clientX: x,
+    clientY: y,
+    pressure: 0.5,
+    width: size,
+    height: size,
+  });
+function twoFingerTap() {
+  touch('pointerdown', 7);
+  touch('pointerdown', 8, 90, 50);
+  touch('pointerup', 7);
+  touch('pointerup', 8);
+}
 
 beforeEach(() => {
   el = document.createElement('div');
@@ -32,7 +47,11 @@ beforeEach(() => {
     strokeCancel: vi.fn(),
     gesture: vi.fn(),
   };
-  router = new PointerRouter(el, h as unknown as RouterHandlers, { drawWithFinger: () => finger });
+  clock = 10_000;
+  router = new PointerRouter(el, h as unknown as RouterHandlers, {
+    drawWithFinger: () => finger,
+    now: () => clock,
+  });
 });
 afterEach(() => {
   router.destroy();
@@ -101,6 +120,34 @@ describe('PointerRouter', () => {
     fire('pointermove', { pointerType: 'pen', pointerId: 1, clientX: 5, clientY: 5, buttons: 0 });
     expect(h.strokeStart).not.toHaveBeenCalled();
     expect(h.strokeMove).not.toHaveBeenCalled();
+  });
+
+  it('a palm landing right after the pen lifts does not undo', () => {
+    pen('pointerdown');
+    pen('pointerup');
+    clock += 200;
+    twoFingerTap();
+    expect(h.gesture).not.toHaveBeenCalled();
+    clock += 1000;
+    twoFingerTap();
+    expect(h.gesture).toHaveBeenCalledWith({ type: 'undo' });
+  });
+
+  it('ignores large contacts (a palm) entirely', () => {
+    touch('pointerdown', 7, 50, 50, 60);
+    touch('pointerdown', 8, 90, 50, 60);
+    touch('pointerup', 7);
+    touch('pointerup', 8);
+    expect(h.gesture).not.toHaveBeenCalled();
+  });
+
+  it('reset() cancels a stroke that never got its pointerup and frees gestures again', () => {
+    pen('pointerdown');
+    router.reset();
+    expect(h.strokeCancel).toHaveBeenCalledTimes(1);
+    clock += 1000;
+    twoFingerTap();
+    expect(h.gesture).toHaveBeenCalledWith({ type: 'undo' });
   });
 
   it('two-finger tap reaches the gesture handler as undo', () => {

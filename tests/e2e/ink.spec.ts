@@ -1,6 +1,9 @@
 import { expect, test, type Page } from '@playwright/test';
 import { count, drawPen, flush, line, pointer, touchTap, view, type Hook } from './helpers/pen';
 
+/** Gestures are ignored for 600 ms after pen activity (PALM_GUARD_MS). */
+const PALM_GUARD_WAIT = 650;
+
 async function open(page: Page) {
   await page.goto('./?e2e=1');
   await expect(page.locator('#app[data-ready="true"]')).toBeVisible();
@@ -56,9 +59,25 @@ test('a lone finger does not draw', async ({ page }) => {
 test('two-finger tap undoes and three-finger tap redoes', async ({ page }) => {
   await drawPen(page, line(100, 100, 300, 120, 10));
   await drawPen(page, line(100, 200, 300, 220, 10));
+  await page.waitForTimeout(PALM_GUARD_WAIT);
   await touchTap(page, 2);
   expect(await count(page)).toBe(1);
   await touchTap(page, 3);
+  expect(await count(page)).toBe(2);
+});
+
+test('a hand landing right after the pen lifts does not undo', async ({ page }) => {
+  await drawPen(page, line(100, 100, 300, 120, 10));
+  await touchTap(page, 2);
+  expect(await count(page)).toBe(1);
+});
+
+test('a two-finger double tap fits the page and keeps every stroke', async ({ page }) => {
+  await drawPen(page, line(100, 100, 300, 120, 10));
+  await drawPen(page, line(100, 200, 300, 220, 10));
+  await page.waitForTimeout(PALM_GUARD_WAIT);
+  await touchTap(page, 2);
+  await touchTap(page, 2);
   expect(await count(page)).toBe(2);
 });
 

@@ -25,13 +25,9 @@ describe('GestureRecognizer', () => {
     expect(tap(new GestureRecognizer(), 1, 0)).toEqual([]);
   });
 
-  it('two quick two-finger taps undo twice and then fit', () => {
+  it('a two-finger double tap is undo then fit (the editor reverts that undo), never a second undo', () => {
     const g = new GestureRecognizer();
-    expect([...tap(g, 2, 0), ...tap(g, 2, 250)]).toEqual([
-      { type: 'undo' },
-      { type: 'undo' },
-      { type: 'fit' },
-    ]);
+    expect([...tap(g, 2, 0), ...tap(g, 2, 250)]).toEqual([{ type: 'undo' }, { type: 'fit' }]);
   });
 
   it('fingers moving apart pinch around their centroid, and the tap is cancelled', () => {

@@ -69,12 +69,13 @@ export class GestureRecognizer {
     if (this.moved || t - this.startT > TAP_MS) return [];
     if (this.maxCount === 3) return [{ type: 'redo' }];
     if (this.maxCount === 2) {
-      const out: GestureEvent[] = [{ type: 'undo' }];
+      // The first tap already undid one step; the editor reverts it when fit follows quickly.
       if (t - this.lastTwoTapT <= DOUBLE_TAP_MS) {
-        out.push({ type: 'fit' });
         this.lastTwoTapT = -Infinity;
-      } else this.lastTwoTapT = t;
-      return out;
+        return [{ type: 'fit' }];
+      }
+      this.lastTwoTapT = t;
+      return [{ type: 'undo' }];
     }
     return [];
   }

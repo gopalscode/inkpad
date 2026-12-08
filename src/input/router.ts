@@ -19,6 +19,11 @@ export interface RouterHandlers {
 
 type AltitudeEvent = PointerEvent & { altitudeAngle?: number };
 
+/** Touches this soon after pen activity are the drawing hand landing, not a gesture. */
+export const PALM_GUARD_MS = 600;
+/** Contacts wider or taller than this (CSS px) are a palm or the side of a hand. */
+export const PALM_CONTACT_PX = 30;
+
 /**
  * Decides what every pointer is for. Pen and mouse draw. While a pen is down every touch is ignored
  * (palm rejection). Touch draws only when finger drawing is on and it's the only finger; otherwise
@@ -28,6 +33,7 @@ export class PointerRouter {
   private drawingId: number | null = null;
   private drawingType: string | null = null;
   private penDown = false;
+  private lastPenT = -Infinity;
   private ignored = new Set<number>();
   private gestures = new GestureRecognizer();
   private rect = { left: 0, top: 0 };
@@ -36,7 +42,7 @@ export class PointerRouter {
   constructor(
     private el: HTMLElement,
     private h: RouterHandlers,
-    private opts: { drawWithFinger: () => boolean },
+    private opts: { drawWithFinger: () => boolean; now?: () => number },
   ) {
     this.listeners = [
       ['pointerdown', this.onDown],
@@ -45,6 +51,29 @@ export class PointerRouter {
       ['pointercancel', this.onCancel],
     ];
     for (const [type, fn] of this.listeners) el.addEventListener(type, fn as EventListener);
+  }
+
+  private now(): number {
+    return this.opts.now ? this.opts.now() : performance.now();
+  }
+
+  private isPalm(e: PointerEvent): boolean {
+    if (this.penDown || this.now() - this.lastPenT < PALM_GUARD_MS) return true;
+    return (e.width || 0) > PALM_CONTACT_PX || (e.height || 0) > PALM_CONTACT_PX;
+  }
+
+  /**
+   * Forget every pointer. Called when the page is hidden: iPadOS can swallow the pointerup of a
+   * stroke in progress, which would otherwise leave the router believing the pen is still down.
+   */
+  reset(): void {
+    if (this.drawingId !== null) {
+      this.drawingId = this.drawingType = null;
+      this.h.strokeCancel();
+    }
+    this.penDown = false;
+    for (const id of this.gestures.ids()) this.gestures.cancel(id);
+    this.ignored.clear();
   }
 
   destroy(): void {
@@ -79,7 +108,7 @@ export class PointerRouter {
 
   private onDown = (e: PointerEvent): void => {
     if (e.pointerType === 'touch') {
-      if (this.penDown) {
+      if (this.isPalm(e)) {
         this.ignored.add(e.pointerId);
         return;
       }
@@ -101,6 +130,7 @@ export class PointerRouter {
     if (this.drawingId !== null) return;
     if (e.pointerType === 'pen') {
       this.penDown = true;
+      this.lastPenT = this.now();
       for (const id of this.gestures.ids()) {
         this.gestures.cancel(id);
         this.ignored.add(id);
@@ -111,6 +141,7 @@ export class PointerRouter {
   };
 
   private onMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'pen') this.lastPenT = this.now();
     if (e.pointerId === this.drawingId) {
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       const events = coalesced.length ? coalesced : [e];
@@ -147,7 +178,10 @@ export class PointerRouter {
   };
 
   private finishDrawing(): void {
-    if (this.drawingType === 'pen') this.penDown = false;
+    if (this.drawingType === 'pen') {
+      this.penDown = false;
+      this.lastPenT = this.now();
+    }
     this.drawingId = this.drawingType = null;
   }
 }

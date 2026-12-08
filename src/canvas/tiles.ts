@@ -104,16 +104,32 @@ export class TileCache {
     this.opts.draw(t.ctx, ids, bbox, scale);
   }
 
-  private build(key: string, tx: number, ty: number): void {
+  private build(key: string, tx: number, ty: number): boolean {
     let t = this.tiles.get(key);
     if (!t) {
       const canvas = this.createCanvas(TILE_PX, TILE_PX);
-      const ctx = canvas.getContext('2d') as Ctx2D;
+      const ctx = canvas.getContext('2d') as Ctx2D | null;
+      if (!ctx) {
+        // out of canvas memory: drop the canvas and try again on a later frame
+        canvas.width = canvas.height = 0;
+        return false;
+      }
       t = { canvas, ctx, dirty: true, lastUsed: this.frame };
       this.tiles.set(key, t);
     }
     this.paint(t, tx, ty, this.opts.query(this.tileBBox(tx, ty)), true);
     t.dirty = false;
+    return true;
+  }
+
+  /** Release a tile's backing store now; Safari otherwise holds it until GC. */
+  private free(t: Tile): void {
+    t.canvas.width = t.canvas.height = 0;
+  }
+
+  private clearTiles(): void {
+    for (const t of this.tiles.values()) this.free(t);
+    this.tiles.clear();
   }
 
   /**
@@ -125,7 +141,7 @@ export class TileCache {
     const b = this.bucketFor(v.zoom);
     if (b !== this.bucket) {
       this.bucket = b;
-      this.tiles.clear();
+      this.clearTiles();
     }
     const w = viewportPx.w / v.zoom;
     const h = viewportPx.h / v.zoom;
@@ -140,9 +156,9 @@ export class TileCache {
       if (t) t.lastUsed = this.frame;
       if (t && !t.dirty) return;
       if (builds < this.maxBuilds) {
-        this.build(key, tx, ty);
-        this.tiles.get(key)!.lastUsed = this.frame;
         builds++;
+        if (this.build(key, tx, ty)) this.tiles.get(key)!.lastUsed = this.frame;
+        else pending = true;
       } else pending = true;
     };
     this.forTiles(visible, need);
@@ -175,6 +191,7 @@ export class TileCache {
     const byAge = [...this.tiles.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
     for (const [key, t] of byAge) {
       if (bytes <= this.opts.budgetBytes || t.lastUsed === this.frame) break;
+      this.free(t);
       this.tiles.delete(key);
       bytes -= TILE_BYTES;
     }
