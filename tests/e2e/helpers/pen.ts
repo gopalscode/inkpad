@@ -61,12 +61,38 @@ export async function pointer(
   );
 }
 
-/** n fingers down then up quickly at distinct spots. */
-export async function touchTap(page: Page, n: number): Promise<void> {
-  for (let i = 0; i < n; i++)
-    await pointer(page, 'pointerdown', { pointerType: 'touch', pointerId: 100 + i, x: 300 + i * 60, y: 300 });
-  for (let i = 0; i < n; i++)
-    await pointer(page, 'pointerup', { pointerType: 'touch', pointerId: 100 + i, x: 300 + i * 60, y: 300 });
+/**
+ * n fingers down then up at distinct spots, `times` times with `gapMs` between taps. Each tap is
+ * dispatched inside one page call: separate round trips can exceed the 250 ms tap window on slow CI.
+ */
+export async function touchTap(page: Page, n: number, times = 1, gapMs = 80): Promise<void> {
+  await page.evaluate(
+    async ({ n, times, gapMs }) => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const r = el.getBoundingClientRect();
+      const fire = (type: string, i: number) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: 'touch',
+            pointerId: 100 + i,
+            clientX: r.left + 300 + i * 60,
+            clientY: r.top + 300,
+            pressure: 0.5,
+            width: 10,
+            height: 10,
+            buttons: type === 'pointerdown' ? 1 : 0,
+          }),
+        );
+      for (let k = 0; k < times; k++) {
+        if (k > 0) await new Promise((res) => setTimeout(res, gapMs));
+        for (let i = 0; i < n; i++) fire('pointerdown', i);
+        for (let i = 0; i < n; i++) fire('pointerup', i);
+      }
+    },
+    { n, times, gapMs },
+  );
 }
 
 export function line(
