@@ -1,5 +1,5 @@
 import { ulid } from '../model/ulid';
-import { POINT_STRIDE, strokeBBox, type ID, type Stroke } from '../model/types';
+import { POINT_STRIDE, strokeBBox, type Command, type ID, type Stroke } from '../model/types';
 
 /** Eraser size is a screen-px diameter; geometry works in page units. */
 export const eraserRadius = (screenDiameter: number, zoom: number): number => screenDiameter / 2 / zoom;
@@ -94,4 +94,62 @@ export function splitStroke(stroke: Stroke, path: number[], radius: number): Str
       const points = new Float32Array(r);
       return { ...stroke, id: ulid(), points, bbox: strokeBBox(points, stroke.size * 1.5) };
     });
+}
+
+export interface EraseDelta {
+  removed: Stroke[];
+  added: Stroke[];
+}
+
+/**
+ * One eraser gesture. Each step erases along a new piece of path against the strokes shown near it
+ * and says what to hide and show. Fragments made during the gesture can be erased again; the final
+ * command names only the strokes that existed before (removed) and the fragments that survive
+ * (added), so undo is one step that restores the originals.
+ */
+export class EraseSession {
+  private originals = new Map<ID, Stroke>();
+  private own = new Map<ID, Stroke>();
+  private done = false;
+
+  constructor(
+    private mode: 'stroke' | 'partial',
+    private radius: number,
+  ) {}
+
+  step(path: number[], candidates: Stroke[]): EraseDelta {
+    const delta: EraseDelta = { removed: [], added: [] };
+    if (this.done) return delta;
+    for (const s of candidates) {
+      const pieces =
+        this.mode === 'stroke'
+          ? eraseHits([s], path, this.radius).length
+            ? []
+            : [s]
+          : splitStroke(s, path, this.radius);
+      if (pieces.length === 1 && pieces[0] === s) continue;
+      delta.removed.push(s);
+      if (this.own.has(s.id)) this.own.delete(s.id);
+      else this.originals.set(s.id, s);
+      for (const p of pieces) {
+        this.own.set(p.id, p);
+        delta.added.push(p);
+      }
+    }
+    return delta;
+  }
+
+  /** The undoable command for the whole gesture, or null when nothing was erased. */
+  finish(): Command | null {
+    if (this.done) return null;
+    this.done = true;
+    if (this.originals.size === 0) return null;
+    return { type: 'replace', removed: [...this.originals.values()], added: [...this.own.values()] };
+  }
+
+  /** Abandon the gesture; the delta puts the page back as it was. */
+  cancel(): EraseDelta {
+    this.done = true;
+    return { removed: [...this.own.values()], added: [...this.originals.values()] };
+  }
 }

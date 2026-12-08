@@ -11,6 +11,7 @@ import { HoldDetector } from '../input/hold';
 import { displayColor } from '../tools/palette';
 import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
 import { straightLine } from '../tools/straighten';
+import { EraseSession, eraserRadius, type EraseDelta } from '../tools/eraser';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type Sample } from '../input/router';
 import { suppressSystemGestures } from '../input/suppress';
@@ -72,6 +73,8 @@ export class Editor {
   private maxZ = 0;
   private live: LiveStroke | null = null;
   private straightenTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The eraser gesture in progress: last page point and the tip in screen px (for its circle). */
+  private erase: { session: EraseSession; x: number; y: number; sx: number; sy: number } | null = null;
   private inkDirty = true;
   private paperDirty = true;
   private colorScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -196,8 +199,9 @@ export class Editor {
   }
 
   private strokeStart(s: Sample): void {
+    if (this.tools.tool.peek() === 'eraser') return this.eraseStart(s);
     const tool = this.inkTool();
-    if (!tool) return; // eraser, lasso and laser arrive in later tasks
+    if (!tool) return; // lasso and laser arrive in later tasks
     const ink = this.tools.ink[tool].peek();
     const highlighter = tool === 'highlighter';
     this.live = {
@@ -224,6 +228,7 @@ export class Editor {
   }
 
   private strokeMove(samples: Sample[]): void {
+    if (this.erase) return this.eraseMove(samples);
     const live = this.live;
     if (!live) return;
     for (const s of samples) {
@@ -258,6 +263,7 @@ export class Editor {
   }
 
   private strokeEnd(): void {
+    if (this.erase) return this.eraseEnd();
     const live = this.live;
     this.live = null;
     this.stopStraighten();
@@ -293,9 +299,94 @@ export class Editor {
   }
 
   private strokeCancel(): void {
+    if (this.erase) {
+      this.showDelta(this.erase.session.cancel());
+      this.erase = null;
+    }
     this.live = null;
     this.stopStraighten();
     this.clearLive();
+  }
+
+  // ---- eraser ------------------------------------------------------------
+
+  private eraseStart(s: Sample): void {
+    const { mode, size } = this.tools.eraser.peek();
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    this.erase = {
+      session: new EraseSession(mode, eraserRadius(size, this.view.zoom)),
+      x,
+      y,
+      sx: s.x,
+      sy: s.y,
+    };
+    this.eraseAlong([x, y, x, y]);
+  }
+
+  private eraseMove(samples: Sample[]): void {
+    const e = this.erase!;
+    const path: number[] = [e.x, e.y];
+    for (const s of samples) {
+      const [x, y] = screenToPage(this.view, s.x, s.y);
+      path.push(x, y);
+      e.x = x;
+      e.y = y;
+      e.sx = s.x;
+      e.sy = s.y;
+    }
+    this.eraseAlong(path);
+  }
+
+  private eraseAlong(path: number[]): void {
+    const e = this.erase!;
+    const r = eraserRadius(this.tools.eraser.peek().size, this.view.zoom);
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
+    for (let i = 0; i < path.length; i += 2) {
+      x0 = Math.min(x0, path[i]!);
+      x1 = Math.max(x1, path[i]!);
+      y0 = Math.min(y0, path[i + 1]!);
+      y1 = Math.max(y1, path[i + 1]!);
+    }
+    const near: Stroke[] = [];
+    for (const id of this.grid.query([x0 - r, y0 - r, x1 + r, y1 + r])) {
+      const s = this.strokes.get(id);
+      if (s) near.push(s);
+    }
+    this.showDelta(e.session.step(path, near));
+    this.liveDirty = true; // the eraser circle follows the tip
+    this.schedule();
+  }
+
+  /** Hide and show strokes while a gesture is still in progress (no history, no save yet). */
+  private showDelta(d: EraseDelta): void {
+    for (const s of d.removed) {
+      this.removeFromMemory(s);
+      this.tiles.invalidate(s.bbox);
+    }
+    for (const s of d.added) {
+      s.bbox = inkBBox(s); // fragments come with point bounds; use the drawn ink's
+      this.addToMemory(s);
+      this.tiles.invalidate(s.bbox);
+    }
+    if (d.removed.length || d.added.length) {
+      this.inkDirty = true;
+      this.schedule();
+    }
+  }
+
+  private eraseEnd(): void {
+    const cmd = this.erase!.session.finish();
+    this.erase = null;
+    this.clearLive();
+    if (cmd) {
+      this.history.push(cmd);
+      this.repo.apply(this.pageId, cmd, this.history.persistable());
+      this.syncUndoState();
+    }
+    if (this.tools.eraser.peek().switchBack) this.tools.select(this.tools.previous());
   }
 
   private addToMemory(s: Stroke): void {
@@ -492,6 +583,7 @@ export class Editor {
     const { liveCtx, dpr } = this.layers;
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, this.layers.live.width, this.layers.live.height);
+    if (this.erase) return this.drawEraserCircle(this.erase.sx, this.erase.sy);
     if (!l || l.points.length === 0) return;
     const pts = l.points.slice();
     // one frame (~16 ms) of linear prediction, replaced by real samples on the next event
@@ -512,6 +604,19 @@ export class Editor {
     liveCtx.fillStyle = displayColor(l.color, this.dark);
     liveCtx.fill(outlineToPath(strokeOutline(temp, false)));
     liveCtx.globalAlpha = 1;
+  }
+
+  /** Hairline circle the size of the eraser, centred on the tip (screen px). */
+  private drawEraserCircle(sx: number, sy: number): void {
+    const { liveCtx, dpr } = this.layers;
+    const r = this.tools.eraser.peek().size / 2;
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    liveCtx.lineWidth = 1;
+    liveCtx.strokeStyle =
+      getComputedStyle(document.documentElement).getPropertyValue('--text-2').trim() || '#5e554a';
+    liveCtx.beginPath();
+    liveCtx.arc(sx, sy, r, 0, Math.PI * 2);
+    liveCtx.stroke();
   }
 
   // ---- e2e -----------------------------------------------------------------
@@ -539,6 +644,9 @@ export class Editor {
       setPen: (p: PenKind) => this.tools.select(p),
       setTool: (t: Parameters<ToolState['select']>[0]) => this.tools.select(t),
       tool: () => this.tools.tool.peek(),
+      setEraser: (patch: Partial<ReturnType<ToolState['eraser']['peek']>>) =>
+        (this.tools.eraser.value = { ...this.tools.eraser.peek(), ...patch }),
+      undo: () => this.undo(),
       setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }

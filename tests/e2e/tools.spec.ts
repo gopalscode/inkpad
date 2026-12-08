@@ -80,3 +80,38 @@ test('the selected tool and its settings survive a reload', async ({ page }) => 
   const s = (await hook(page, (h) => h.strokes())).at(-1)!;
   expect(s.color).toBe('#2e8b57');
 });
+
+test('the whole-stroke eraser removes only the strokes it touches', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 10));
+  await drawPen(page, line(100, 300, 300, 300, 10));
+  await hook(page, (h) => {
+    h.setTool('eraser');
+    h.setEraser({ mode: 'stroke' });
+  });
+  await drawPen(page, line(200, 150, 200, 240, 10));
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+});
+
+test('the partial eraser cuts a stroke in two and one undo puts it back', async ({ page }) => {
+  await drawPen(page, line(100, 200, 400, 200, 30));
+  await hook(page, (h) => {
+    h.setTool('eraser');
+    h.setEraser({ mode: 'partial', size: 16 });
+  });
+  await drawPen(page, line(250, 150, 250, 250, 10));
+  expect(await hook(page, (h) => h.strokeCount())).toBe(2);
+  await hook(page, (h) => h.undo());
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+  const s = (await hook(page, (h) => h.strokes()))[0]!;
+  expect(s.points.length).toBe(30 * 4); // the original, uncut
+});
+
+test('with "return to previous tool" on, the eraser hands back the pen after one use', async ({ page }) => {
+  await hook(page, (h) => {
+    h.setTool('fountain');
+    h.setTool('eraser');
+    h.setEraser({ switchBack: true });
+  });
+  await drawPen(page, line(100, 100, 120, 100, 3));
+  expect(await hook(page, (h) => h.tool())).toBe('fountain');
+});

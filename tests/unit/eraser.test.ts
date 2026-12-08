@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { eraseHits, eraserRadius, splitStroke } from '../../src/tools/eraser';
+import { EraseSession, eraseHits, eraserRadius, splitStroke } from '../../src/tools/eraser';
 import { History } from '../../src/model/history';
 import { strokeBBox, type Stroke } from '../../src/model/types';
 
@@ -103,5 +103,75 @@ describe('eraserRadius', () => {
     expect(eraserRadius(16, 1)).toBe(8);
     expect(eraserRadius(16, 2)).toBe(4);
     expect(eraserRadius(16, 0.5)).toBe(16);
+  });
+});
+
+describe('EraseSession', () => {
+  const vline = (x: number) => [x, -20, x, 20];
+  const ids = (ss: Stroke[]) => ss.map((s) => s.id).sort();
+
+  it('whole-stroke mode hides each touched stroke at once and ends as one replace', () => {
+    const a = hline('a', 0);
+    const b = hline('b', 50);
+    const e = new EraseSession('stroke', 3);
+    const d = e.step(vline(50), [a, b]);
+    expect(ids(d.removed)).toEqual(['a']);
+    expect(d.added).toEqual([]);
+    expect(e.finish()).toEqual({ type: 'replace', removed: [a], added: [] });
+  });
+
+  it('partial mode splits, then splits its own fragments, and the command only names originals and survivors', () => {
+    const a = hline('a');
+    const e = new EraseSession('partial', 3);
+    const first = e.step(vline(50), [a]);
+    expect(ids(first.removed)).toEqual(['a']);
+    expect(first.added).toHaveLength(2);
+    const left = first.added.find((s) => s.points[0] === 0)!;
+    const second = e.step(vline(20), [left]);
+    expect(ids(second.removed)).toEqual([left.id]);
+    const cmd = e.finish()!;
+    expect(cmd.type).toBe('replace');
+    if (cmd.type !== 'replace') return;
+    expect(cmd.removed).toEqual([a]);
+    expect(cmd.added).toHaveLength(3); // [0..10], [30..40], [60..100]
+    expect(cmd.added.some((s) => s.id === left.id)).toBe(false);
+    for (const s of cmd.added) expect(s.points.length).toBeGreaterThanOrEqual(8);
+  });
+
+  it('a fragment erased completely leaves nothing behind', () => {
+    const a = hline('a');
+    const e = new EraseSession('partial', 3);
+    const { added } = e.step(vline(50), [a]);
+    const right = added.find((s) => s.points[0]! > 50)!;
+    e.step([55, 0, 100, 0], [right]);
+    const cmd = e.finish();
+    expect(cmd && cmd.type === 'replace' && cmd.added.every((s) => s.points[0]! < 50)).toBe(true);
+  });
+
+  it('touching nothing produces no command', () => {
+    const e = new EraseSession('partial', 3);
+    expect(e.step(vline(500), [hline('a')])).toEqual({ removed: [], added: [] });
+    expect(e.finish()).toBeNull();
+  });
+
+  it('cancel tells the caller how to put the page back', () => {
+    const a = hline('a');
+    const e = new EraseSession('partial', 3);
+    const { added } = e.step(vline(50), [a]);
+    const undo = e.cancel();
+    expect(ids(undo.removed)).toEqual(ids(added));
+    expect(undo.added).toEqual([a]);
+    expect(e.finish()).toBeNull();
+  });
+
+  it('a scribble across a dense stroke never leaves a fragment under 2 points', () => {
+    let shown = [hline('a')];
+    const e = new EraseSession('partial', 1);
+    for (let x = 3; x < 100; x += 7) {
+      const d = e.step(vline(x), shown);
+      shown = shown.filter((s) => !d.removed.includes(s)).concat(d.added);
+    }
+    const cmd = e.finish();
+    if (cmd?.type === 'replace') for (const s of cmd.added) expect(s.points.length).toBeGreaterThanOrEqual(8);
   });
 });

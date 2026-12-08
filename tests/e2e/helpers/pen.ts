@@ -153,6 +153,8 @@ type Hook = {
   setPen(p: string): void;
   setTool(t: string): void;
   tool(): string;
+  setEraser(patch: { mode?: 'stroke' | 'partial'; size?: number; switchBack?: boolean }): void;
+  undo(): void;
   setInk(t: string, patch: { color?: string; size?: number; opacity?: number }): void;
 };
 
