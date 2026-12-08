@@ -34,6 +34,40 @@ export async function drawPen(page: Page, points: PenPoint[], pointerId = 2): Pr
   );
 }
 
+/**
+ * A pen stroke and then, in the same page call, an n-finger tap: the tap lands within a few ms of
+ * the pen lifting no matter how slow the runner is.
+ */
+export async function penThenTouchTap(page: Page, points: PenPoint[], n: number): Promise<void> {
+  await page.evaluate(
+    ({ points, n }) => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const r = el.getBoundingClientRect();
+      const fire = (type: string, pointerType: string, pointerId: number, x: number, y: number) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType,
+            pointerId,
+            clientX: r.left + x,
+            clientY: r.top + y,
+            pressure: 0.5,
+            width: pointerType === 'touch' ? 10 : 1,
+            height: pointerType === 'touch' ? 10 : 1,
+            buttons: type === 'pointerup' ? 0 : 1,
+          }),
+        );
+      fire('pointerdown', 'pen', 2, points[0]!.x, points[0]!.y);
+      for (const pt of points.slice(1)) fire('pointermove', 'pen', 2, pt.x, pt.y);
+      fire('pointerup', 'pen', 2, points.at(-1)!.x, points.at(-1)!.y);
+      for (let i = 0; i < n; i++) fire('pointerdown', 'touch', 100 + i, 300 + i * 60, 300);
+      for (let i = 0; i < n; i++) fire('pointerup', 'touch', 100 + i, 300 + i * 60, 300);
+    },
+    { points, n },
+  );
+}
+
 /** Low-level single pointer event, for interleaving pen and touch. */
 export async function pointer(
   page: Page,
