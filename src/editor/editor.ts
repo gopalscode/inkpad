@@ -15,6 +15,7 @@ import {
 import { capturePressure, PEN_PRESETS } from '../ink/pens';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type Sample } from '../input/router';
+import { suppressSystemGestures } from '../input/suppress';
 import { History } from '../model/history';
 import { type BBox, type Command, type ID, type PenKind, type Stroke } from '../model/types';
 import { ulid } from '../model/ulid';
@@ -65,6 +66,7 @@ export class Editor {
   private stage: HTMLElement;
   private router: PointerRouter;
   private gestureUndoAt = -Infinity;
+  private unsuppress: () => void;
   private strokes = new Map<ID, Stroke>();
   private grid = new SpatialGrid(256);
   private tiles!: TileCache;
@@ -103,6 +105,7 @@ export class Editor {
     host.appendChild(this.stage);
     this.layers = createLayers(this.stage);
     this.makeTiles();
+    this.unsuppress = suppressSystemGestures(this.stage);
 
     this.router = new PointerRouter(
       this.layers.live,
@@ -144,6 +147,7 @@ export class Editor {
     this.resizeObserver.disconnect();
     this.colorScheme.removeEventListener('change', this.onSchemeChange);
     this.router.destroy();
+    this.unsuppress();
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onHide);
     this.stage.remove();
