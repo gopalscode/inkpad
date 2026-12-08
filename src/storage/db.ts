@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { BBox, Command, ID, PenKind, Stroke } from '../model/types';
+import type { Command, ID, PenKind, Stroke } from '../model/types';
+import type { Item } from '../items/types';
 import type { PaperSpec } from '../canvas/paper';
 
 export const DB_NAME = 'inkpad';
@@ -52,7 +53,7 @@ export interface InkpadSchema extends DBSchema {
   notebooks: { key: ID; value: Notebook };
   pages: { key: ID; value: Page };
   strokes: { key: ID; value: Stroke; indexes: { pageId: ID } };
-  items: { key: ID; value: PageScoped & { bbox: BBox; z: number }; indexes: { pageId: ID } };
+  items: { key: ID; value: Item; indexes: { pageId: ID } };
   assets: { key: ID; value: Keyed };
   snapshots: { key: ID; value: PageScoped; indexes: { pageId: ID } };
   undo: { key: ID; value: UndoRecord };

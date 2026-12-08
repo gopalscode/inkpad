@@ -169,6 +169,8 @@ type Hook = {
   setLaserDelay(ms: number): void;
   renderNow(): void;
   setInk(t: string, patch: { color?: string; size?: number; opacity?: number }): void;
+  items(): { id: string; kind: string; w: number; h: number; transform: number[]; z: number }[];
+  addItem(item: unknown): void;
 };
 
 export const count = (page: Page) =>

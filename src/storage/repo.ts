@@ -1,5 +1,6 @@
 import { ulid } from '../model/ulid';
 import type { Command, ID, Stroke, ViewState } from '../model/types';
+import { isItem, type Element, type Item } from '../items/types';
 import type { InkpadDB, Notebook, Page } from './db';
 import { normalizePaper, type PaperSpec } from '../canvas/paper';
 
@@ -11,7 +12,7 @@ interface Op {
   cmd: Command;
   history: PersistedHistory;
   /** Resulting strokes for transform and style commands. */
-  puts: Stroke[];
+  puts: Element[];
   done: boolean;
 }
 
@@ -106,6 +107,10 @@ export class PageRepo {
     return strokes.sort((a, b) => a.z - b.z);
   }
 
+  async loadItems(pageId: ID): Promise<Item[]> {
+    return this.conn.getAllFromIndex('items', 'pageId', pageId);
+  }
+
   async loadHistory(pageId: ID): Promise<PersistedHistory> {
     const rec = await this.conn.get('undo', pageId);
     return rec ? { entries: rec.entries, cursor: rec.cursor } : { entries: [], cursor: 0 };
@@ -116,7 +121,7 @@ export class PageRepo {
    * passes the resulting strokes (puts): writing them is idempotent, so a replay can't apply a move
    * twice.
    */
-  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Stroke[] = []): void {
+  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Element[] = []): void {
     const op: Op = { seq: ++this.seq, pageId, cmd, history, puts, done: false };
     this.unconfirmed.push(op);
     this.onStatus(this.recovering ? 'error' : 'saving');
@@ -144,14 +149,15 @@ export class PageRepo {
   }
 
   private startTransaction({ pageId, cmd, history, puts }: Op): Promise<void> {
-    const tx = this.conn.transaction(['strokes', 'undo', 'pages'], 'readwrite');
+    const tx = this.conn.transaction(['strokes', 'items', 'undo', 'pages'], 'readwrite');
     const strokes = tx.objectStore('strokes');
+    const items = tx.objectStore('items');
     const toDelete = cmd.type === 'remove' ? cmd.strokes : cmd.type === 'replace' ? cmd.removed : [];
     const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : puts;
     // request failures surface through tx.done; swallow them per request to avoid unhandled rejections
     const quiet = (p: Promise<unknown>) => void p.catch(() => {});
-    for (const s of toDelete) quiet(strokes.delete(s.id));
-    for (const s of toPut) quiet(strokes.put(s));
+    for (const e of toDelete) quiet(isItem(e) ? items.delete(e.id) : strokes.delete(e.id));
+    for (const e of toPut) quiet(isItem(e) ? items.put(e) : strokes.put(e));
     quiet(tx.objectStore('undo').put({ pageId, entries: history.entries, cursor: history.cursor }));
     const pages = tx.objectStore('pages');
     quiet(

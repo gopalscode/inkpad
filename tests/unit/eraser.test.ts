@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { EraseSession, eraseHits, eraserRadius, splitStroke } from '../../src/tools/eraser';
 import { History } from '../../src/model/history';
 import { strokeBBox, type Stroke } from '../../src/model/types';
+import type { Element } from '../../src/items/types';
 
 /** Horizontal stroke from x=0 to x=100 at y, 11 points. */
 function hline(id: string, y = 0, size = 2): Stroke {
@@ -121,7 +122,7 @@ describe('eraserRadius', () => {
 
 describe('EraseSession', () => {
   const vline = (x: number) => [x, -20, x, 20];
-  const ids = (ss: Stroke[]) => ss.map((s) => s.id).sort();
+  const ids = (ss: Element[]) => ss.map((s) => s.id).sort();
 
   it('whole-stroke mode hides each touched stroke at once and ends as one replace', () => {
     const a = hline('a', 0);
@@ -139,7 +140,7 @@ describe('EraseSession', () => {
     const first = e.step(vline(50), [a]);
     expect(ids(first.removed)).toEqual(['a']);
     expect(first.added).toHaveLength(2);
-    const left = first.added.find((s) => s.points[0] === 0)!;
+    const left = (first.added as Stroke[]).find((s) => s.points[0] === 0)!;
     const second = e.step(vline(20), [left]);
     expect(ids(second.removed)).toEqual([left.id]);
     const cmd = e.finish()!;
@@ -148,17 +149,19 @@ describe('EraseSession', () => {
     expect(cmd.removed).toEqual([a]);
     expect(cmd.added).toHaveLength(3); // [0..10], [30..40], [60..100]
     expect(cmd.added.some((s) => s.id === left.id)).toBe(false);
-    for (const s of cmd.added) expect(s.points.length).toBeGreaterThanOrEqual(8);
+    for (const s of cmd.added as Stroke[]) expect(s.points.length).toBeGreaterThanOrEqual(8);
   });
 
   it('a fragment erased completely leaves nothing behind', () => {
     const a = hline('a');
     const e = new EraseSession('partial', 3);
     const { added } = e.step(vline(50), [a]);
-    const right = added.find((s) => s.points[0]! > 50)!;
+    const right = (added as Stroke[]).find((s) => s.points[0]! > 50)!;
     e.step([55, 0, 100, 0], [right]);
     const cmd = e.finish();
-    expect(cmd && cmd.type === 'replace' && cmd.added.every((s) => s.points[0]! < 50)).toBe(true);
+    expect(cmd && cmd.type === 'replace' && (cmd.added as Stroke[]).every((s) => s.points[0]! < 50)).toBe(
+      true,
+    );
   });
 
   it('touching nothing produces no command', () => {
@@ -178,13 +181,14 @@ describe('EraseSession', () => {
   });
 
   it('a scribble across a dense stroke never leaves a fragment under 2 points', () => {
-    let shown = [hline('a')];
+    let shown: Element[] = [hline('a')];
     const e = new EraseSession('partial', 1);
     for (let x = 3; x < 100; x += 7) {
       const d = e.step(vline(x), shown);
       shown = shown.filter((s) => !d.removed.includes(s)).concat(d.added);
     }
     const cmd = e.finish();
-    if (cmd?.type === 'replace') for (const s of cmd.added) expect(s.points.length).toBeGreaterThanOrEqual(8);
+    if (cmd?.type === 'replace')
+      for (const s of cmd.added as Stroke[]) expect(s.points.length).toBeGreaterThanOrEqual(8);
   });
 });

@@ -9,14 +9,15 @@ import {
   cachedOutline,
   dropOutline,
   inkBBox,
-  outlinePath,
   outlineToPath,
   seedOutline,
   strokeOutline,
   translateOutline,
 } from '../ink/outline';
 import { capturePressure } from '../ink/pens';
-import { paintStrokes } from '../ink/paint';
+import { paintElements } from '../ink/paint';
+import { isItem, type Element, type Item } from '../items/types';
+import { itemBBox } from '../items/geometry';
 import { HoldDetector } from '../input/hold';
 import { displayColor } from '../tools/palette';
 import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
@@ -49,6 +50,7 @@ export interface EditorInit {
   view: View;
   tools: ToolState;
   strokes: Stroke[];
+  items?: Item[];
   history: { entries: Command[]; cursor: number };
   paper?: PaperSpec;
 }
@@ -99,7 +101,8 @@ export class Editor {
   private router: PointerRouter;
   private gestureUndoAt = -Infinity;
   private unsuppress: () => void;
-  private strokes = new Map<ID, Stroke>();
+  /** Everything on the page, ink and items, by id. */
+  private elements = new Map<ID, Element>();
   private grid = new SpatialGrid(256);
   private tiles!: TileCache;
   private history: History;
@@ -115,7 +118,7 @@ export class Editor {
   private selDrag: { handle: Handle; start: [number, number]; matrix: Matrix } | null = null;
   /** Strokes being dragged: drawn on the live layer, left out of the tiles. */
   private hidden = new Set<ID>();
-  private clipboard: Stroke[] = [];
+  private clipboard: Element[] = [];
   private pasteAt: [number, number] | null = null;
   private stopToolWatch: () => void;
   private laser: VanishingInk;
@@ -149,6 +152,7 @@ export class Editor {
     this.zoom.value = this.view.zoom;
     this.history = new History(init.history.entries, init.history.cursor);
     for (const s of init.strokes) this.addToMemory(s);
+    for (const it of init.items ?? []) this.addToMemory(it);
     this.syncUndoState();
 
     this.stage = document.createElement('div');
@@ -452,19 +456,19 @@ export class Editor {
       return;
     }
     const polygon = l.rect ? rectPolygon(l.path[0]!, l.path[1]!, l.path[2]!, l.path[3]!) : l.path;
-    const near: Stroke[] = [];
+    const near: Element[] = [];
     for (const id of this.grid.query([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)])) {
-      const s = this.strokes.get(id);
+      const s = this.elements.get(id);
       if (s) near.push(s);
     }
     const ids = selectByLasso(near, polygon);
     if (ids.length) this.setSelection(ids);
   }
 
-  private selected(): Stroke[] {
-    const out: Stroke[] = [];
+  private selected(): Element[] {
+    const out: Element[] = [];
     for (const id of this.sel?.ids ?? []) {
-      const s = this.strokes.get(id);
+      const s = this.elements.get(id);
       if (s) out.push(s);
     }
     return out;
@@ -542,7 +546,7 @@ export class Editor {
 
   private unhide(): void {
     for (const id of this.hidden) {
-      const s = this.strokes.get(id);
+      const s = this.elements.get(id);
       if (s) this.tiles.invalidate(s.bbox);
     }
     this.hidden.clear();
@@ -550,13 +554,19 @@ export class Editor {
     this.schedule();
   }
 
-  /** Copies of strokes moved by m, with new ids, stacked on top of everything. */
-  private copies(strokes: Stroke[], m: Matrix): Stroke[] {
-    return [...strokes]
+  /** Copies of elements moved by m, with new ids, stacked on top of everything. */
+  private copies(elements: Element[], m: Matrix): Element[] {
+    // a copied stamp stays one group, apart from the original
+    const groups = new Map<ID, ID>();
+    return [...elements]
       .sort((a, b) => a.z - b.z)
       .map((s) => {
         const c = applyMatrix({ ...s, id: ulid(), z: ++this.maxZ, createdAt: Date.now() }, m);
-        c.bbox = inkBBox(c);
+        if (isItem(c) && c.group) {
+          if (!groups.has(c.group)) groups.set(c.group, ulid());
+          c.group = groups.get(c.group);
+        }
+        if (!isItem(c)) c.bbox = inkBBox(c);
         return c;
       });
   }
@@ -596,7 +606,7 @@ export class Editor {
     const strokes = this.selected().sort((a, b) => a.z - b.z);
     if (!strokes.length) return;
     let minZ = Infinity;
-    for (const s of this.strokes.values()) minZ = Math.min(minZ, s.z);
+    for (const s of this.elements.values()) minZ = Math.min(minZ, s.z);
     const base = front ? this.maxZ + 1 : minZ - strokes.length;
     this.commit({
       type: 'style',
@@ -608,20 +618,22 @@ export class Editor {
 
   /** The selected strokes' colour when they all share one, else null. */
   selectionColor(): string | null {
-    const colors = new Set(this.selected().map((s) => s.color));
+    const colors = new Set(this.selected().map(colorOf));
     return colors.size === 1 ? [...colors][0]! : null;
   }
 
   /** Recolour the selected strokes as one undo step. Returns false when nothing is selected. */
   restyleSelection(patch: { color: string }): boolean {
-    const strokes = this.selected().filter((s) => s.color !== patch.color);
+    const els = this.selected().filter((s) => colorOf(s) !== patch.color);
     if (!this.sel) return false;
-    if (strokes.length)
+    if (els.length)
       this.commit({
         type: 'style',
-        ids: strokes.map((s) => s.id),
-        before: strokes.map((s) => ({ color: s.color })),
-        after: strokes.map(() => ({ color: patch.color })),
+        ids: els.map((s) => s.id),
+        before: els.map((s) => (isItem(s) ? { data: s.data } : { color: s.color })),
+        after: els.map((s) =>
+          isItem(s) ? { data: { ...s.data, color: patch.color } } : { color: patch.color },
+        ),
       });
     return true;
   }
@@ -668,9 +680,9 @@ export class Editor {
       y0 = Math.min(y0, path[i + 1]!);
       y1 = Math.max(y1, path[i + 1]!);
     }
-    const near: Stroke[] = [];
+    const near: Element[] = [];
     for (const id of this.grid.query([x0 - r, y0 - r, x1 + r, y1 + r])) {
-      const s = this.strokes.get(id);
+      const s = this.elements.get(id);
       if (s) near.push(s);
     }
     this.showDelta(e.session.step(path, near));
@@ -685,7 +697,7 @@ export class Editor {
       this.tiles.invalidate(s.bbox);
     }
     for (const s of d.added) {
-      s.bbox = inkBBox(s); // fragments come with point bounds; use the drawn ink's
+      if (!isItem(s)) s.bbox = inkBBox(s); // fragments come with point bounds; use the drawn ink's
       this.addToMemory(s);
       this.tiles.invalidate(s.bbox);
     }
@@ -707,14 +719,14 @@ export class Editor {
     if (this.tools.eraser.peek().switchBack) this.tools.select(this.tools.previous());
   }
 
-  private addToMemory(s: Stroke): void {
-    this.strokes.set(s.id, s);
+  private addToMemory(s: Element): void {
+    this.elements.set(s.id, s);
     this.grid.insert(s.id, s.bbox);
     if (s.z > this.maxZ) this.maxZ = s.z;
   }
 
-  private removeFromMemory(s: Stroke): void {
-    this.strokes.delete(s.id);
+  private removeFromMemory(s: Element): void {
+    this.elements.delete(s.id);
     this.grid.remove(s.id);
     dropOutline(s.id);
   }
@@ -727,11 +739,12 @@ export class Editor {
 
   /** Apply a command (new, undone or redone) to memory and tiles, and save it. */
   private applyCommand(cmd: Command): void {
-    const puts: Stroke[] = [];
+    const puts: Element[] = [];
     if (cmd.type === 'transform' || cmd.type === 'style') {
       cmd.ids.forEach((id, i) => {
-        const s = this.strokes.get(id);
+        const s = this.elements.get(id);
         if (!s) return;
+        if (isItem(s)) return this.applyToItem(s, cmd, i, puts);
         const next =
           cmd.type === 'transform' ? applyMatrix(s, cmd.matrix) : { ...s, ...(cmd.after[i] ?? {}) };
         // A move or a colour/order change keeps the shape: reuse the outline instead of
@@ -769,6 +782,23 @@ export class Editor {
     if (this.sel) this.refreshSelection();
   }
 
+  /** A move or restyle of one item: the matrix composes onto its own, the patch replaces fields. */
+  private applyToItem(
+    s: Item,
+    cmd: Command & { type: 'transform' | 'style' },
+    i: number,
+    puts: Element[],
+  ): void {
+    const next: Item =
+      cmd.type === 'transform' ? applyMatrix(s, cmd.matrix) : ({ ...s, ...(cmd.after[i] ?? {}) } as Item);
+    next.bbox = itemBBox(next);
+    this.removeFromMemory(s);
+    this.tiles.invalidate(s.bbox);
+    this.addToMemory(next);
+    this.tiles.invalidate(next.bbox);
+    puts.push(next);
+  }
+
   private syncUndoState(): void {
     this.canUndo.value = this.history.canUndo;
     this.canRedo.value = this.history.canRedo;
@@ -800,9 +830,9 @@ export class Editor {
   /** Fit all ink on screen (or reset to 100% at the origin on an empty page). */
   fit(): void {
     const { w, h } = this.layers.size;
-    if (this.strokes.size === 0 || !w || !h) return this.setView({ x: 0, y: 0, zoom: 1 });
+    if (this.elements.size === 0 || !w || !h) return this.setView({ x: 0, y: 0, zoom: 1 });
     const b: BBox = [Infinity, Infinity, -Infinity, -Infinity];
-    for (const s of this.strokes.values()) {
+    for (const s of this.elements.values()) {
       b[0] = Math.min(b[0], s.bbox[0]);
       b[1] = Math.min(b[1], s.bbox[1]);
       b[2] = Math.max(b[2], s.bbox[2]);
@@ -860,12 +890,12 @@ export class Editor {
       dpr: this.layers.dpr,
       query: (b) => this.grid.query(b),
       draw: (ctx, ids) => {
-        const list: Stroke[] = [];
+        const list: Element[] = [];
         for (const id of ids) {
-          const s = this.strokes.get(id);
+          const s = this.elements.get(id);
           if (s && !this.hidden.has(id)) list.push(s);
         }
-        paintStrokes(ctx, list, this.dark);
+        paintElements(ctx, list, this.dark);
       },
     });
     this.inkDirty = true;
@@ -1101,12 +1131,7 @@ export class Editor {
       const z = this.view.zoom * dpr;
       const v: Matrix = [z, 0, 0, z, -this.view.x * z, -this.view.y * z];
       liveCtx.setTransform(...compose(v, m));
-      for (const s of this.selected().sort((a, b) => a.z - b.z)) {
-        liveCtx.globalAlpha = s.opacity;
-        liveCtx.fillStyle = displayColor(s.color, this.dark);
-        liveCtx.fill(outlinePath(s));
-      }
-      liveCtx.globalAlpha = 1;
+      paintElements(liveCtx, this.selected(), this.dark);
     }
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     const accent = this.accent();
@@ -1150,11 +1175,15 @@ export class Editor {
 
   // ---- e2e -----------------------------------------------------------------
 
+  private inkOnly(): Stroke[] {
+    return [...this.elements.values()].filter((e): e is Stroke => !isItem(e));
+  }
+
   private exposeTestHook(): void {
     (window as unknown as { __inkpad: unknown }).__inkpad = {
-      strokeCount: () => this.strokes.size,
+      strokeCount: () => this.inkOnly().length,
       strokes: () =>
-        [...this.strokes.values()].map((s) => ({
+        this.inkOnly().map((s) => ({
           id: s.id,
           tool: s.tool,
           pen: s.pen,
@@ -1165,8 +1194,15 @@ export class Editor {
           points: Array.from(s.points),
         })),
       outline: (id: ID) => {
-        const s = this.strokes.get(id);
-        return s ? cachedOutline(s) : null;
+        const s = this.elements.get(id);
+        return s && !isItem(s) ? cachedOutline(s) : null;
+      },
+      items: () => [...this.elements.values()].filter(isItem),
+      /** Place an item as one undoable step (its bbox and z are filled in). */
+      addItem: (item: Item) => {
+        const it = { ...item, pageId: this.pageId, z: ++this.maxZ };
+        it.bbox = itemBBox(it);
+        this.commit({ type: 'add', strokes: [it] });
       },
       view: () => ({ ...this.view }),
       saveStatus: () => this.opts.saveStatus.peek(),
@@ -1188,4 +1224,9 @@ export class Editor {
       setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }
+}
+
+/** The colour an element is drawn in: ink colour, or the item's own. */
+function colorOf(e: Element): string {
+  return isItem(e) ? e.data.color : e.color;
 }

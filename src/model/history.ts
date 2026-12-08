@@ -1,5 +1,6 @@
 import { invertMatrix } from './matrix';
-import type { Command, Stroke } from './types';
+import type { Command } from './types';
+import { isItem, type Element } from '../items/types';
 
 export function invert(cmd: Command): Command {
   switch (cmd.type) {
@@ -18,14 +19,24 @@ export function invert(cmd: Command): Command {
 
 const STROKE_OVERHEAD_BYTES = 200;
 
-function strokesBytes(strokes: Stroke[]): number {
+function strokesBytes(elements: Element[]): number {
   let n = 0;
-  for (const s of strokes) n += s.points.byteLength + STROKE_OVERHEAD_BYTES;
+  for (const e of elements)
+    n += isItem(e)
+      ? JSON.stringify(e.data).length * 2 + STROKE_OVERHEAD_BYTES
+      : e.points.byteLength + STROKE_OVERHEAD_BYTES;
   return n;
 }
 
 const ID_BYTES = 40;
 const PATCH_BYTES = 48;
+
+/** Text and table edits carry an item's whole data in the patch. */
+function patchDataBytes(patches: { data?: unknown }[]): number {
+  let n = 0;
+  for (const p of patches) if (p.data !== undefined) n += JSON.stringify(p.data).length * 2;
+  return n;
+}
 
 export function commandBytes(cmd: Command): number {
   switch (cmd.type) {
@@ -34,7 +45,9 @@ export function commandBytes(cmd: Command): number {
     case 'transform':
       return cmd.ids.length * ID_BYTES + 64;
     case 'style':
-      return cmd.ids.length * (ID_BYTES + 2 * PATCH_BYTES);
+      return (
+        cmd.ids.length * (ID_BYTES + 2 * PATCH_BYTES) + patchDataBytes(cmd.before) + patchDataBytes(cmd.after)
+      );
     default:
       return strokesBytes(cmd.strokes);
   }

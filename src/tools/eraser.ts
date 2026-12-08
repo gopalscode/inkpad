@@ -1,5 +1,7 @@
 import { ulid } from '../model/ulid';
 import { POINT_STRIDE, strokeBBox, type Command, type ID, type Stroke } from '../model/types';
+import { isItem, type Element } from '../items/types';
+import { itemTouched } from '../items/geometry';
 
 /** Eraser size is a screen-px diameter; geometry works in page units. */
 export const eraserRadius = (screenDiameter: number, zoom: number): number => screenDiameter / 2 / zoom;
@@ -107,8 +109,8 @@ export function splitStroke(stroke: Stroke, path: number[], radius: number): Str
 }
 
 export interface EraseDelta {
-  removed: Stroke[];
-  added: Stroke[];
+  removed: Element[];
+  added: Element[];
 }
 
 /**
@@ -118,8 +120,8 @@ export interface EraseDelta {
  * (added), so undo is one step that restores the originals.
  */
 export class EraseSession {
-  private originals = new Map<ID, Stroke>();
-  private own = new Map<ID, Stroke>();
+  private originals = new Map<ID, Element>();
+  private own = new Map<ID, Element>();
   private done = false;
 
   constructor(
@@ -127,12 +129,16 @@ export class EraseSession {
     private radius: number,
   ) {}
 
-  step(path: number[], candidates: Stroke[]): EraseDelta {
+  step(path: number[], candidates: Element[]): EraseDelta {
     const delta: EraseDelta = { removed: [], added: [] };
     if (this.done) return delta;
     for (const s of candidates) {
-      const pieces =
-        this.mode === 'stroke'
+      // items are never cut: a touch removes the whole box, whatever the mode
+      const pieces: Element[] = isItem(s)
+        ? itemTouched(s, path, this.radius)
+          ? []
+          : [s]
+        : this.mode === 'stroke'
           ? eraseHits([s], path, this.radius).length
             ? []
             : [s]

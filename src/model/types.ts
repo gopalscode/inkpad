@@ -1,4 +1,5 @@
 import type { Matrix } from './matrix';
+import type { Element } from '../items/types';
 
 export type ID = string;
 export type PenKind = 'ballpoint' | 'fountain' | 'brush' | 'mono';
@@ -38,13 +39,19 @@ export interface StylePatch {
   size?: number;
   opacity?: number;
   z?: number;
+  /** An item's whole data (text and table edits). */
+  data?: unknown;
 }
 
+/**
+ * Field names are from v0.2, when only strokes existed; they hold any element (stroke or item) so
+ * history persisted by v0.2 still replays.
+ */
 export type Command =
-  | { type: 'add'; strokes: Stroke[] }
-  | { type: 'remove'; strokes: Stroke[] }
-  | { type: 'replace'; removed: Stroke[]; added: Stroke[] }
-  /** Compact: ids and one matrix, however many strokes moved (SPEC §8.5). */
+  | { type: 'add'; strokes: Element[] }
+  | { type: 'remove'; strokes: Element[] }
+  | { type: 'replace'; removed: Element[]; added: Element[] }
+  /** Compact: ids and one matrix, however many elements moved (SPEC §8.5). */
   | { type: 'transform'; ids: ID[]; matrix: Matrix }
   /** before[i] and after[i] belong to ids[i]. */
   | { type: 'style'; ids: ID[]; before: StylePatch[]; after: StylePatch[] };

@@ -14,6 +14,7 @@ import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
 import { openWithTimeout } from './storage/open';
 import { ulid } from './model/ulid';
+import type { Item } from './items/types';
 import type { Stroke } from './model/types';
 
 async function boot(): Promise<void> {
@@ -38,6 +39,7 @@ async function boot(): Promise<void> {
 
   let restore: Awaited<ReturnType<PageRepo['loadView']>> = null;
   let strokes: Stroke[] = [];
+  let items: Item[] = [];
   let history: PersistedHistory = { entries: [], cursor: 0 };
   let paper: PaperSpec | undefined;
   if (db) {
@@ -46,8 +48,9 @@ async function boot(): Promise<void> {
     ids.pageId = route.p ?? saved?.pageId ?? def.pageId;
     ids.notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
     restore = saved && saved.pageId === ids.pageId ? saved : null;
-    [strokes, history, paper] = await Promise.all([
+    [strokes, items, history, paper] = await Promise.all([
       repo.loadStrokes(ids.pageId),
+      repo.loadItems(ids.pageId),
       repo.loadHistory(ids.pageId),
       repo.loadPaper(ids.pageId),
     ]);
@@ -90,6 +93,7 @@ async function boot(): Promise<void> {
       view: restore ? { x: restore.x, y: restore.y, zoom: restore.zoom } : { x: 0, y: 0, zoom: 1 },
       tools,
       strokes,
+      items,
       history,
       paper,
     },
