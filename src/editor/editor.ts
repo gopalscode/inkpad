@@ -15,8 +15,9 @@ import {
   translateOutline,
 } from '../ink/outline';
 import { capturePressure } from '../ink/pens';
-import { paintElements } from '../ink/paint';
-import { isItem, type Element, type Item } from '../items/types';
+import { paintElements, paintItem } from '../ink/paint';
+import { placedShape } from '../items/shapes';
+import { isItem, type Element, type Item, type ShapeItem } from '../items/types';
 import { itemBBox } from '../items/geometry';
 import { HoldDetector } from '../input/hold';
 import { displayColor } from '../tools/palette';
@@ -60,6 +61,8 @@ const TILE_BUDGET_BYTES = 96 * 1024 * 1024;
 /** A fit this soon after a gesture undo is the second tap of a double tap. */
 const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
+/** A placing drag shorter than this (screen px) is a tap: the shape gets its default size. */
+const PLACE_TAP_PX = 8;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
 /** A highlighter line must reach this far (screen px) before a hold straightens it. */
@@ -91,6 +94,8 @@ export class Editor {
   /** The selection's box in client CSS px for the action bar (count 0 = paste point), or null. */
   readonly selection = signal<{ x: number; y: number; w: number; h: number; count: number } | null>(null);
   readonly canPaste = signal(false);
+  /** What the next press places instead of drawing (chosen from the Insert menu), or null. */
+  readonly placing = signal<'shape' | null>(null);
   readonly paper: Signal<PaperSpec>;
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
@@ -118,6 +123,8 @@ export class Editor {
   private selDrag: { handle: Handle; start: [number, number]; matrix: Matrix } | null = null;
   /** Strokes being dragged: drawn on the live layer, left out of the tiles. */
   private hidden = new Set<ID>();
+  /** A shape being dragged out: press and current point, page units. */
+  private placeDrag: { x0: number; y0: number; x1: number; y1: number } | null = null;
   private clipboard: Element[] = [];
   private pasteAt: [number, number] | null = null;
   private stopToolWatch: () => void;
@@ -265,6 +272,7 @@ export class Editor {
   }
 
   private strokeStart(s: Sample): void {
+    if (this.placing.peek()) return this.placeStart(s);
     if (this.sel) {
       const h = hitHandle(this.sel.bbox, IDENTITY, this.view, s.x, s.y);
       if (h) return this.selDragStart(h, s);
@@ -304,6 +312,7 @@ export class Editor {
   }
 
   private strokeMove(samples: Sample[]): void {
+    if (this.placeDrag) return this.placeMove(samples.at(-1)!);
     if (this.erase) return this.eraseMove(samples);
     if (this.selDrag) return this.selDragMove(samples.at(-1)!);
     if (this.lasso) return this.lassoMove(samples);
@@ -343,6 +352,7 @@ export class Editor {
   }
 
   private strokeEnd(): void {
+    if (this.placeDrag) return this.placeEnd();
     if (this.erase) return this.eraseEnd();
     if (this.selDrag) return this.selDragEnd();
     if (this.lasso) return this.lassoEnd();
@@ -392,7 +402,8 @@ export class Editor {
 
   /** A still Pencil opens the tool ring, except while pointing with the laser or dragging a selection. */
   private onHold(s: Sample): HoldSession | null {
-    if (!this.holdHandler || this.selDrag || this.tools.tool.peek() === 'laser') return null;
+    if (!this.holdHandler || this.selDrag || this.placing.peek() || this.tools.tool.peek() === 'laser')
+      return null;
     this.strokeCancel();
     const r = this.layers.live.getBoundingClientRect();
     const ring = this.holdHandler(r.left + s.x, r.top + s.y);
@@ -404,6 +415,7 @@ export class Editor {
   }
 
   private strokeCancel(): void {
+    this.placeDrag = null;
     if (this.selDrag) {
       this.selDrag = null;
       this.unhide();
@@ -417,6 +429,68 @@ export class Editor {
     this.live = null;
     this.stopStraighten();
     this.clearLive();
+  }
+
+  // ---- placing shapes ------------------------------------------------------
+
+  /** Arm the next press to place a shape (the kind and fill come from the tool state). */
+  beginPlace(kind: 'shape'): void {
+    this.clearSelection();
+    this.placing.value = kind;
+  }
+
+  cancelPlace(): void {
+    this.placing.value = null;
+    this.placeDrag = null;
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private placeStart(s: Sample): void {
+    this.clearSelection();
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    this.placeDrag = { x0: x, y0: y, x1: x, y1: y };
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private placeMove(s: Sample): void {
+    [this.placeDrag!.x1, this.placeDrag!.y1] = screenToPage(this.view, s.x, s.y);
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** The shape the drag so far would place; a drag shorter than 8 screen px counts as a tap. */
+  private placedNow(): ShapeItem {
+    const d = this.placeDrag!;
+    const tap = Math.hypot(d.x1 - d.x0, d.y1 - d.y0) * this.view.zoom < PLACE_TAP_PX;
+    const ink = this.tools.ink[this.lastInkTool()].peek();
+    const { kind, fill } = this.tools.shape.peek();
+    const style = { color: ink.color, width: Math.max(2, ink.size), fill };
+    return tap
+      ? placedShape(kind, style, d.x0, d.y0, d.x0, d.y0, this.pageId)
+      : placedShape(kind, style, d.x0, d.y0, d.x1, d.y1, this.pageId);
+  }
+
+  private placeEnd(): void {
+    const item = { ...this.placedNow(), z: ++this.maxZ };
+    this.placeDrag = null;
+    this.placing.value = null;
+    this.commit({ type: 'add', strokes: [item] });
+    this.setSelection([item.id]);
+  }
+
+  private drawPlacing(): void {
+    const { liveCtx, dpr } = this.layers;
+    const z = this.view.zoom * dpr;
+    liveCtx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
+    paintItem(liveCtx, this.placedNow(), this.dark);
+  }
+
+  /** The ink tool in hand, or the one last used before switching to another tool. */
+  private lastInkTool(): InkToolId {
+    const prev = this.tools.previous();
+    return this.inkTool() ?? ((INK_TOOLS as string[]).includes(prev) ? (prev as InkToolId) : 'ballpoint');
   }
 
   // ---- lasso and selection -------------------------------------------------
@@ -998,6 +1072,7 @@ export class Editor {
     this.drawLaser();
     if (this.erase) this.drawEraserCircle(this.erase.sx, this.erase.sy);
     else if (this.lasso) this.drawLasso(this.lasso);
+    else if (this.placeDrag) this.drawPlacing();
     else if (this.sel) this.drawSelection();
     else if (this.live) this.drawLiveStroke(this.live);
     else if (this.hoverAt) this.drawHover(this.hoverAt);

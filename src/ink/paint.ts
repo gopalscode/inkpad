@@ -1,13 +1,13 @@
 import type { Stroke } from '../model/types';
 import { isItem, type Element, type Item } from '../items/types';
-import { pagePoints, shapeOutline } from '../items/geometry';
+import { shapePaths } from '../items/shapes';
 import { displayColor } from '../tools/palette';
 import { outlinePath } from './outline';
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 /** How strong a 'tint' fill is: enough to read as a box, light enough to write on. */
-const TINT_ALPHA = 0.16;
+const TINT_ALPHA = 0.2;
 
 const layer = (e: Element) => (!isItem(e) && e.tool === 'highlighter' ? 0 : 1);
 const order = (a: Element, b: Element) => layer(a) - layer(b) || a.z - b.z;
@@ -34,22 +34,21 @@ export function paintElements(ctx: Ctx, elements: Element[], dark: boolean): voi
 export function paintItem(ctx: Ctx, item: Item, dark: boolean): void {
   if (item.kind !== 'shape') return; // text and tables are painted by their own layout (task 5)
   const d = item.data;
-  const pts = pagePoints(item);
-  const { closed } = shapeOutline(d, item.w, item.h);
+  const { outline, closed, heads } = shapePaths(d, item.w, item.h, item.transform);
   const color = displayColor(d.color, dark);
-  ctx.beginPath();
-  ctx.moveTo(pts[0]!, pts[1]!);
-  for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i]!, pts[i + 1]!);
-  if (closed) ctx.closePath();
+  ctx.fillStyle = color;
   if (closed && d.fill !== 'none') {
     ctx.globalAlpha = d.fill === 'tint' ? TINT_ALPHA : 1;
-    ctx.fillStyle = color;
-    ctx.fill();
+    ctx.fill(outline);
   }
   ctx.globalAlpha = 1;
   ctx.strokeStyle = color;
   ctx.lineWidth = d.width;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.stroke();
+  ctx.stroke(outline);
+  if (heads) {
+    ctx.fill(heads);
+    ctx.stroke(heads); // round joins soften the tip to match the line
+  }
 }

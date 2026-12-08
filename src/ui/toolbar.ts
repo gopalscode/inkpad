@@ -1,4 +1,4 @@
-import { createElement, Redo2, Undo2, type IconNode } from 'lucide';
+import { createElement, Plus, Redo2, Undo2, type IconNode } from 'lucide';
 import { penArt } from './penArt';
 import { effect, signal, type Signal } from '../app/signal';
 import type { Editor } from '../editor/editor';
@@ -10,6 +10,7 @@ import { closePopover, openPopover, popoverAnchor } from './popover';
 import { toolOptions } from './toolOptions';
 import { colorPicker } from './colorPicker';
 import { paperIcon, paperOptions } from './paperMenu';
+import { insertOptions } from './insertMenu';
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   ballpoint: PEN_PRESETS.ballpoint.label,
@@ -85,6 +86,20 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   colorBtn.setAttribute('aria-expanded', 'false');
   center.appendChild(colorBtn);
 
+  // Insert: shapes now; text, tables, diagrams and the ruler as they land
+  const insertBtn = button(
+    'Insert',
+    icon(Plus),
+    () => {
+      if (editor.placing.peek()) return editor.cancelPlace();
+      if (popoverAnchor() === insertBtn) closePopover();
+      else openPopover(insertBtn, insertOptions(editor), 'Insert');
+    },
+    'tb-insert',
+  );
+  insertBtn.setAttribute('aria-haspopup', 'dialog');
+  center.appendChild(insertBtn);
+
   function pickTool(t: ToolId, b: HTMLButtonElement) {
     if (tools.tool.peek() !== t) {
       closePopover();
@@ -98,7 +113,8 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   /** What the colour circle edits right now: a selection, the ink tool in hand, or nothing. */
   const colorTarget = (): InkToolId | 'selection' | null => {
     const t = tools.tool.value;
-    if (t === 'lasso') return (editor.selection.value?.count ?? 0) > 0 ? 'selection' : null;
+    // a selection (lassoed, or a shape just placed) takes the colour whatever tool is in hand
+    if ((editor.selection.value?.count ?? 0) > 0) return 'selection';
     return isInk(t) ? t : null;
   };
 
@@ -141,6 +157,7 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const el = e.target as HTMLElement | null;
     if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+    if (e.key === 'Escape' && editor.placing.peek()) return editor.cancelPlace();
     const k = e.key.toLowerCase();
     const tool = KEYS[k];
     if (tool) {
@@ -193,6 +210,10 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     }),
     effect(() => {
       paperBtn.replaceChildren(paperIcon(editor.paper.value.template));
+    }),
+    effect(() => {
+      // armed to place: the button stays lit until the shape is drawn (or Esc / a second tap)
+      insertBtn.setAttribute('aria-pressed', String(editor.placing.value !== null));
     }),
     effect(() => {
       zoomText.textContent = `${Math.round(editor.zoom.value * 100)}%`;

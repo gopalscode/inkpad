@@ -64,3 +64,69 @@ test('a box item is painted, lassoed, dragged, kept across a reload, and undone'
   await hook(page, (h) => h.undo());
   expect(await itemX(page)).toBeCloseTo(150, 0);
 });
+
+test('Insert, Shape, Ellipse: a pen drag draws it, undo takes it away, and a solid fill paints inside', async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Ellipse' }).click();
+  await expect(page.getByRole('button', { name: 'Insert' })).toHaveAttribute('aria-pressed', 'true');
+  await drawPen(page, line(100, 100, 300, 200, 12));
+  const items = await hook(page, (h) => h.items());
+  expect(items).toHaveLength(1);
+  expect(items[0]!.kind).toBe('shape');
+  expect(items[0]!.w).toBeCloseTo(200, 0);
+  expect(items[0]!.h).toBeCloseTo(100, 0);
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0); // placing draws no ink
+  await expect(page.getByRole('button', { name: 'Insert' })).toHaveAttribute('aria-pressed', 'false');
+  expect(await inkAlpha(page, 200, 150)).toBe(0); // unfilled: the middle is paper
+  await hook(page, (h) => h.undo());
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('radio', { name: 'Solid' }).click();
+  await page.getByRole('button', { name: 'Ellipse' }).click();
+  await drawPen(page, line(100, 300, 300, 400, 12));
+  expect(await inkAlpha(page, 200, 350)).toBeGreaterThan(0);
+});
+
+test('Esc puts the armed shape away, and the next press draws ink again', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await page.keyboard.press('Escape');
+  await drawPen(page, line(100, 300, 300, 300, 12));
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+});
+
+test('an item added, moved, recoloured and deleted replays the same after a reload', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Rectangle', exact: true }).click();
+  await drawPen(page, line(100, 300, 200, 360, 8)); // placed and selected
+  await drawPen(page, line(150, 330, 190, 350, 8)); // dragged by 40, 20
+  await page.getByRole('button', { name: 'Colour' }).click();
+  await page.locator('.swatch').nth(3).click();
+  const color = await hook(page, (h) => (h.items()[0] as unknown as { data: { color: string } }).data.color);
+  await page.keyboard.press('Escape');
+  await page.locator('.sel-bar').getByRole('button', { name: 'Delete' }).click();
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+
+  await flush(page);
+  await open(page);
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+  await hook(page, (h) => h.undo()); // back: recoloured, moved
+  const back = (await hook(page, (h) => h.items()))[0] as unknown as {
+    transform: number[];
+    data: { color: string };
+  };
+  expect(back.data.color).toBe(color);
+  expect(back.transform[4]).toBeCloseTo(140, 0);
+  await hook(page, (h) => h.undo()); // colour off
+  await hook(page, (h) => h.undo()); // move off
+  expect((await hook(page, (h) => h.items()))[0]!.transform[4]).toBeCloseTo(100, 0);
+  await hook(page, (h) => h.undo()); // gone
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+});

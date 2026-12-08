@@ -4,6 +4,8 @@ import { pointInPolygon } from '../tools/lasso';
 import type { Item, ShapeData } from './types';
 
 const ELLIPSE_STEPS = 48;
+const ROUND_MAX = 16;
+const ROUND_STEPS = 6;
 
 /** A shape's outline in local units, and whether it closes. */
 export function shapeOutline(d: ShapeData, w: number, h: number): { pts: number[]; closed: boolean } {
@@ -16,8 +18,33 @@ export function shapeOutline(d: ShapeData, w: number, h: number): { pts: number[
       return { pts: [w / 2, 0, w, h, 0, h], closed: true };
     case 'diamond':
       return { pts: [w / 2, 0, w, h / 2, w / 2, h, 0, h / 2], closed: true };
-    case 'polygon':
-      return { pts: d.points && d.points.length >= 6 ? d.points : [0, 0, w, 0, w, h, 0, h], closed: true };
+    case 'polygon': {
+      if (d.points && d.points.length >= 6) return { pts: d.points, closed: true };
+      // a regular pentagon, point up, stretched to the box
+      const pts: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const a = -Math.PI / 2 + (i * 2 * Math.PI) / 5;
+        pts.push(w / 2 + (Math.cos(a) * w) / 2, h / 2 + (Math.sin(a) * h) / 2);
+      }
+      return { pts, closed: true };
+    }
+    case 'rounded-rect': {
+      // quarter circles sampled at the corners, so hit tests and painting share one outline
+      const r = Math.min(ROUND_MAX, Math.min(w, h) / 4);
+      const pts: number[] = [];
+      const corners: [number, number, number][] = [
+        [w - r, r, -Math.PI / 2],
+        [w - r, h - r, 0],
+        [r, h - r, Math.PI / 2],
+        [r, r, Math.PI],
+      ];
+      for (const [cx, cy, a0] of corners)
+        for (let k = 0; k <= ROUND_STEPS; k++) {
+          const a = a0 + (k / ROUND_STEPS) * (Math.PI / 2);
+          pts.push(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+        }
+      return { pts, closed: true };
+    }
     case 'ellipse': {
       const pts: number[] = [];
       for (let i = 0; i < ELLIPSE_STEPS; i++) {
