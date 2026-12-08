@@ -1123,6 +1123,11 @@ export class Editor {
       selectionCount: () => this.sel?.ids.length ?? 0,
       setLasso: (mode: 'free' | 'rect') => (this.tools.lasso.value = { mode }),
       setLaserDelay: (delayMs: number) => (this.tools.laser.value = { delayMs }),
+      /** Render pending layers now instead of on the next frame (headless frames can be slow). */
+      renderNow: () => {
+        if (this.raf) cancelAnimationFrame(this.raf);
+        this.frame();
+      },
       setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }

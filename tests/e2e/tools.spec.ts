@@ -200,34 +200,39 @@ test('laser ink shows, is never saved, and fades after the delay', async ({ page
 
 test('a hovering pencil shows where it will draw, then hides', async ({ page }) => {
   await hook(page, (h) => h.setInk('ballpoint', { size: 6 }));
-  // A true hover: pen moves with no buttons pressed. A hovering Pencil keeps reporting, so keep
-  // moving each frame and read the live layer in the same page call: on slow CI, separate round
-  // trips can outlast the 300 ms quiet spell that hides the preview.
-  const shown = await page.evaluate(async () => {
-    const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
-    const r = el.getBoundingClientRect();
-    const frame = () => new Promise((res) => requestAnimationFrame(res));
-    for (let i = 0; i < 3; i++) {
+  // A true hover: a pen move with no buttons pressed. Dispatch, render and read in one synchronous
+  // step: the preview hides after 300 ms of quiet, and headless frames can be slower than that.
+  const probe = () =>
+    page.evaluate(() => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const r = el.getBoundingClientRect();
       el.dispatchEvent(
         new PointerEvent('pointermove', {
           bubbles: true,
           pointerType: 'pen',
           pointerId: 4,
-          clientX: r.left + 300 + i,
+          clientX: r.left + 300,
           clientY: r.top + 300,
           buttons: 0,
         }),
       );
-      await frame();
-    }
-    const k = el.width / r.width;
-    const d = el.getContext('2d')!.getImageData(280 * k, 280 * k, 40 * k, 40 * k).data;
-    let n = 0;
-    for (let i = 3; i < d.length; i += 4) if (d[i]! > 0) n++;
-    return n;
+      (window as unknown as { __inkpad: { renderNow(): void } }).__inkpad.renderNow();
+      const k = el.width / r.width;
+      const d = el.getContext('2d')!.getImageData(280 * k, 280 * k, 40 * k, 40 * k).data;
+      let n = 0;
+      for (let i = 3; i < d.length; i += 4) if (d[i]! > 0) n++;
+      return n;
+    });
+  const frameMs = await page.evaluate(async () => {
+    const t0 = performance.now();
+    for (let i = 0; i < 3; i++) await new Promise((res) => requestAnimationFrame(res));
+    return (performance.now() - t0) / 3;
   });
+  console.log(`hover test: mean frame interval ${frameMs.toFixed(0)} ms`);
+  const shown = await probe();
   expect(shown).toBeGreaterThan(0);
   await page.waitForTimeout(450);
+  await hook(page, (h) => h.renderNow());
   expect(await liveInk(page, 280, 280, 320, 320)).toBe(0);
 });
 
