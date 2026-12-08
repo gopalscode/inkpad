@@ -120,7 +120,8 @@ export async function touchTap(page: Page, n: number, times = 1, gapMs = 80): Pr
           }),
         );
       for (let k = 0; k < times; k++) {
-        if (k > 0) await new Promise((res) => setTimeout(res, gapMs));
+        // gapMs 0 keeps taps in one task, so no animation frame can run between them
+        if (k > 0 && gapMs > 0) await new Promise((res) => setTimeout(res, gapMs));
         for (let i = 0; i < n; i++) fire('pointerdown', i);
         for (let i = 0; i < n; i++) fire('pointerup', i);
       }
