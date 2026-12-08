@@ -154,3 +154,11 @@ test('a new build takes over without waiting for every window to close', async (
   expect(sw).toContain('skipWaiting()');
   expect(sw).toContain('clientsClaim()');
 });
+
+test('?debug=1 shows the build and the native event log, and ?debug=0 hides it', async ({ page }) => {
+  await page.goto('?debug=1');
+  await expect(page.locator('.event-log')).toContainText('Inkpad');
+  await page.goto('?debug=0');
+  await page.locator('[data-ready="true"]').waitFor();
+  await expect(page.locator('.event-log')).toHaveCount(0);
+});
