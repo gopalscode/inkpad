@@ -147,3 +147,10 @@ test('the app opens offline after the first load', async ({ page, context }) => 
   expect(await count(page)).toBe(0);
   await context.setOffline(false);
 });
+
+test('a new build takes over without waiting for every window to close', async ({ request }) => {
+  // iPadOS keeps Home Screen apps alive, so a waiting worker would never activate (it didn't)
+  const sw = await (await request.get('sw.js')).text();
+  expect(sw).toContain('skipWaiting()');
+  expect(sw).toContain('clientsClaim()');
+});
