@@ -47,6 +47,7 @@
   --pen-metal: #b9b2a4;
   --pen-metal-hi: #ddd7cb;
   --pen-band: #2f5bd3;
+  --pen-rubber: #e4b8a6;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -70,6 +71,7 @@
     --pen-metal: #6f6a61;
     --pen-metal-hi: #8f897e;
     --pen-band: #e0a04a;
+    --pen-rubber: #9a6455;
   }
   .pen-art .lit {
     fill: rgb(255 255 255 / 0.07);

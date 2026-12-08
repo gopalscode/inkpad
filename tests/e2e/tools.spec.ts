@@ -219,3 +219,81 @@ test('a hovering pencil shows where it will draw, then hides', async ({ page }) 
   await page.waitForTimeout(450);
   expect(await liveInk(page, 280, 280, 320, 320)).toBe(0);
 });
+
+// ---- the tool tray, through the real UI ----------------------------------
+
+const tray = (page: Page, name: string) => page.locator('.toolbar').getByRole('button', { name, exact: true });
+const popover = (page: Page) => page.locator('.popover');
+
+test('tap a tool to take it, tap it again for its options', async ({ page }) => {
+  await tray(page, 'Highlighter').click();
+  expect(await hook(page, (h) => h.tool())).toBe('highlighter');
+  await expect(popover(page)).toHaveCount(0);
+  await tray(page, 'Highlighter').click();
+  await expect(popover(page)).toBeVisible();
+  await popover(page).getByRole('radio', { name: 'Width 5' }).click();
+  await page.keyboard.press('Escape');
+  await expect(popover(page)).toHaveCount(0);
+  await drawPen(page, line(100, 300, 300, 300, 10));
+  const s = (await hook(page, (h) => h.strokes())).at(-1)!;
+  expect([s.tool, s.size]).toEqual(['highlighter', 32]);
+});
+
+test('eraser options switch it to whole strokes', async ({ page }) => {
+  await drawPen(page, line(100, 200, 400, 200, 30));
+  await tray(page, 'Eraser').click();
+  await tray(page, 'Eraser').click();
+  await popover(page).getByRole('radio', { name: 'Whole stroke' }).click();
+  await page.mouse.click(900, 700); // a tap outside closes the panel
+  await expect(popover(page)).toHaveCount(0);
+  await drawPen(page, line(250, 150, 250, 250, 10));
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+});
+
+test('a hex colour applies to the next stroke, lands in recents and survives a reload', async ({ page }) => {
+  await tray(page, 'Fountain').click();
+  await page.getByRole('button', { name: 'Colour' }).click();
+  const hex = popover(page).getByRole('textbox', { name: 'Hex colour' });
+  await hex.fill('zz');
+  await hex.press('Enter');
+  await expect(hex).toHaveAttribute('aria-invalid', 'true');
+  await hex.fill('D14B3C');
+  await hex.press('Enter');
+  await expect(popover(page).locator('.swatch-row .swatch[data-color="#d14b3c"]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await drawPen(page, line(100, 300, 300, 300, 10));
+  expect((await hook(page, (h) => h.strokes())).at(-1)!.color).toBe('#d14b3c');
+
+  await page.waitForTimeout(500); // settings save after 300 ms of quiet
+  await flush(page);
+  await page.reload();
+  await expect(page.locator('#app[data-ready="true"]')).toBeVisible();
+  await page.getByRole('button', { name: 'Colour' }).click();
+  await expect(popover(page).getByRole('textbox', { name: 'Hex colour' })).toHaveValue('#d14b3c');
+  await expect(popover(page).locator('.swatch-row .swatch[data-color="#d14b3c"]')).toHaveCount(1);
+});
+
+test('the colour circle recolours a lasso selection in one undo step', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 20));
+  await expect(page.getByRole('button', { name: 'Colour' })).toBeEnabled();
+  await tray(page, 'Lasso').click();
+  await expect(page.getByRole('button', { name: 'Colour' })).toBeDisabled();
+  await drawPen(page, box(80, 170, 320, 230));
+  await page.getByRole('button', { name: 'Colour' }).click();
+  await popover(page).getByRole('button', { name: 'Green', exact: true }).click();
+  expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#2e8b57');
+  await page.keyboard.press('Escape');
+  await hook(page, (h) => h.undo());
+  expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#1d1b19');
+});
+
+test('keys switch tools and brackets change the size', async ({ page }) => {
+  await page.keyboard.press('e');
+  expect(await hook(page, (h) => h.tool())).toBe('eraser');
+  await expect(page.getByRole('button', { name: 'Colour' })).toBeDisabled();
+  await page.keyboard.press('h');
+  expect(await hook(page, (h) => h.tool())).toBe('highlighter');
+  await page.keyboard.press(']');
+  await drawPen(page, line(100, 300, 300, 300, 10));
+  expect((await hook(page, (h) => h.strokes())).at(-1)!.size).toBe(20); // 16 × 1.25
+});

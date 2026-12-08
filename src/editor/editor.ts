@@ -565,6 +565,20 @@ export class Editor {
     });
   }
 
+  /** Recolour the selected strokes as one undo step. Returns false when nothing is selected. */
+  restyleSelection(patch: { color: string }): boolean {
+    const strokes = this.selected().filter((s) => s.color !== patch.color);
+    if (!this.sel) return false;
+    if (strokes.length)
+      this.commit({
+        type: 'style',
+        ids: strokes.map((s) => s.id),
+        before: strokes.map((s) => ({ color: s.color })),
+        after: strokes.map(() => ({ color: patch.color })),
+      });
+    return true;
+  }
+
   // ---- eraser ------------------------------------------------------------
 
   private eraseStart(s: Sample): void {
@@ -1060,6 +1074,7 @@ export class Editor {
           tool: s.tool,
           pen: s.pen,
           color: s.color,
+          size: s.size,
           opacity: s.opacity,
           z: s.z,
           points: Array.from(s.points),
