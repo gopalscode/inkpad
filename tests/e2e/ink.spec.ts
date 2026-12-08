@@ -85,7 +85,8 @@ test('a two-finger double tap fits the page and keeps every stroke', async ({ pa
   await drawPen(page, line(100, 100, 300, 120, 10));
   await drawPen(page, line(100, 200, 300, 220, 10));
   await page.waitForTimeout(PALM_GUARD_WAIT);
-  await touchTap(page, 2, 2);
+  // back to back: on CI software rendering one frame after the first undo can exceed 300 ms
+  await touchTap(page, 2, 2, 0);
   expect(await count(page)).toBe(2);
 });
 
