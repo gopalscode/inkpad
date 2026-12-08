@@ -5,7 +5,7 @@ import type { Fill, ShapeKind } from '../items/types';
 import { el, segmented } from './controls';
 import { closePopover } from './popover';
 import { MAX_COLS, MAX_ROWS } from '../items/table';
-import { createElement, Table2, Type, type IconNode } from 'lucide';
+import { createElement, Ruler, Table2, Type, type IconNode } from 'lucide';
 
 const icon = (node: IconNode) =>
   createElement(node, { width: 18, height: 18, 'stroke-width': 1.5, 'aria-hidden': 'true' });
@@ -75,7 +75,7 @@ export function shapeIcon(kind: ShapeKind): SVGSVGElement {
 
 /**
  * The Insert popover: a text box, a table (rows × columns), or a shape. Choosing one arms the
- * canvas: the next pen press (or finger tap) places it. Diagrams and the ruler join as they land.
+ * canvas: the next pen press (or finger tap) places it. The ruler shows or hides at once.
  */
 export function insertOptions(editor: Editor): HTMLElement {
   const tools = editor.tools;
@@ -105,6 +105,15 @@ export function insertOptions(editor: Editor): HTMLElement {
     stepper('Columns', size.cols, 1, MAX_COLS, (v) => (size.cols = v)),
   );
 
+  const rulerBtn = el('button', 'insert-row', 'Ruler');
+  rulerBtn.type = 'button';
+  rulerBtn.prepend(icon(Ruler));
+  rulerBtn.setAttribute('aria-pressed', String(editor.ruler.peek() !== null));
+  rulerBtn.addEventListener('click', () => {
+    closePopover();
+    editor.toggleRuler();
+  });
+
   const label = el('span', 'opt-label', 'Shapes');
   const grid = el('div', 'shape-choices');
   grid.setAttribute('role', 'group');
@@ -133,6 +142,6 @@ export function insertOptions(editor: Editor): HTMLElement {
     tools.shape.peek().fill,
     (f) => (tools.shape.value = { ...tools.shape.peek(), fill: f }),
   );
-  root.append(textBtn, tableRow, label, grid, el('span', 'opt-label', 'Fill'), fill);
+  root.append(textBtn, tableRow, rulerBtn, label, grid, el('span', 'opt-label', 'Fill'), fill);
   return root;
 }

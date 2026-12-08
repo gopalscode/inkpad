@@ -329,3 +329,69 @@ test('Tab moves to the next cell, keeping what was typed in each', async ({ page
   const cells = ((await hook(page, (h) => h.items()))[0] as unknown as Data).data.cells!;
   expect(cells[0]).toEqual(['Approach', 'Time', 'Space']);
 });
+
+test('a wobbly pen line along the ruler lies exactly on its edge', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Ruler' }).click();
+  const r = (await hook(page, (h) => h.ruler()))!;
+  expect(r.angle).toBe(0);
+  const edge = r.y - r.width / 2; // the top edge, at zoom 1 page units are canvas px
+  const wobbly = Array.from({ length: 30 }, (_, i) => ({
+    x: r.x - 200 + i * 14,
+    y: edge - 6 + Math.sin(i) * 5,
+  }));
+  await drawPen(page, wobbly);
+  const pts = (await hook(page, (h) => h.strokes()))[0]!.points;
+  for (let i = 1; i < pts.length; i += 4) expect(Math.abs(pts[i]! - edge)).toBeLessThan(0.5);
+  // the same line drawn far from the ruler keeps its wobble
+  await drawPen(
+    page,
+    wobbly.map((p) => ({ x: p.x, y: p.y + 200 })),
+  );
+  const free = (await hook(page, (h) => h.strokes()))[1]!.points;
+  const ys = free.filter((_, i) => i % 4 === 1);
+  expect(Math.max(...ys) - Math.min(...ys)).toBeGreaterThan(5);
+});
+
+test('two fingers on the ruler turn it instead of the page', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Ruler' }).click();
+  const r = (await hook(page, (h) => h.ruler()))!;
+  const view0 = await hook(page, (h) => h.view());
+  await page.evaluate(
+    ({ r }) => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const b = el.getBoundingClientRect();
+      const ev = (type: string, id: number, x: number, y: number, buttons: number) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: 'touch',
+            pointerId: id,
+            clientX: b.left + x,
+            clientY: b.top + y,
+            width: 20,
+            height: 20,
+            buttons,
+          }),
+        );
+      // fingers 100 apart along the ruler, turned 30° in steps about their middle
+      ev('pointerdown', 21, r.x - 100, r.y, 1);
+      ev('pointerdown', 22, r.x + 100, r.y, 1);
+      for (let k = 1; k <= 10; k++) {
+        const a = ((30 * k) / 10) * (Math.PI / 180);
+        ev('pointermove', 21, r.x - Math.cos(a) * 100, r.y - Math.sin(a) * 100, 1);
+        ev('pointermove', 22, r.x + Math.cos(a) * 100, r.y + Math.sin(a) * 100, 1);
+      }
+      ev('pointerup', 21, r.x, r.y, 0);
+      ev('pointerup', 22, r.x, r.y, 0);
+    },
+    { r },
+  );
+  const turned = (await hook(page, (h) => h.ruler()))!;
+  expect((turned.angle * 180) / Math.PI).toBeCloseTo(30, 0);
+  expect(await hook(page, (h) => h.view())).toEqual(view0);
+});

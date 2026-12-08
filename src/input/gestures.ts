@@ -5,7 +5,11 @@ export type GestureEvent =
   | { type: 'pan'; dx: number; dy: number }
   | { type: 'pinch'; cx: number; cy: number; factor: number }
   /** One finger, quick and still: client point where it went down. */
-  | { type: 'tap'; x: number; y: number };
+  | { type: 'tap'; x: number; y: number }
+  /** Two fingers moving: both before and after (client px); start is the first frame of this pair. */
+  | { type: 'two'; start: boolean; prev: Pair; next: Pair };
+
+type Pair = [[number, number], [number, number]];
 
 const TAP_MS = 250;
 const TAP_SLOP_PX = 10;
@@ -25,6 +29,9 @@ export class GestureRecognizer {
   private maxCount = 0;
   private moved = false;
   private last: { cx: number; cy: number; dist: number; count: number } | null = null;
+  /** The two fingers' positions at the last frame, and whether a frame has been sent for them yet. */
+  private pair: Pair | null = null;
+  private pairStarted = false;
   private lastTwoTapT = -Infinity;
   /** Where the first finger of the sequence went down. */
   private origin = { x: 0, y: 0 };
@@ -44,6 +51,16 @@ export class GestureRecognizer {
   /** Movement is measured from here; reset whenever the finger set changes. */
   private rebase(): void {
     this.last = this.fingers.size >= 2 ? this.measure() : null;
+    this.pair = this.fingers.size === 2 ? this.positions() : null;
+    this.pairStarted = false;
+  }
+
+  private positions(): Pair {
+    const [a, b] = [...this.fingers.values()];
+    return [
+      [a!.x, a!.y],
+      [b!.x, b!.y],
+    ];
   }
 
   move(id: number, x: number, y: number, _t: number): GestureEvent[] {
@@ -58,6 +75,12 @@ export class GestureRecognizer {
     this.last = now;
     if (!prev || prev.count !== now.count) return [];
     const out: GestureEvent[] = [];
+    if (this.pair) {
+      const next = this.positions();
+      out.push({ type: 'two', start: !this.pairStarted, prev: this.pair, next });
+      this.pair = next;
+      this.pairStarted = true;
+    }
     const dx = now.cx - prev.cx;
     const dy = now.cy - prev.cy;
     if (dx || dy) out.push({ type: 'pan', dx, dy });

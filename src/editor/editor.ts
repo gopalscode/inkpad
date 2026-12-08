@@ -47,6 +47,17 @@ import { drawnFar, straightLine } from '../tools/straighten';
 import { EraseSession, eraserRadius, type EraseDelta } from '../tools/eraser';
 import { applyMatrix } from '../tools/transform';
 import { VanishingInk } from '../tools/laser';
+import {
+  nearEdge,
+  onRuler,
+  projectToEdge,
+  RULER_LENGTH,
+  RULER_WIDTH,
+  rulerDegrees,
+  rulerFromTwoFingers,
+  snapAngle,
+  type Ruler,
+} from '../tools/ruler';
 import { rectPolygon, selectByLasso, selectionBBox } from '../tools/lasso';
 import { corners, dragMatrix, hitHandle, rotateKnob, type Handle } from '../tools/selectDrag';
 import {
@@ -105,6 +116,11 @@ const TEXT_SIZE = 18;
 const TABLE_TEXT_SIZE = 16;
 /** How near a table's column border (screen px) a press grabs it. */
 const COL_GRAB_PX = 8;
+/** A pen press this near a ruler edge (screen px) follows it; two fingers this near grab it. */
+const RULER_GRAB_PX = 16;
+/** Ticks every this many page units, a longer one every fifth. */
+const RULER_TICK = 10;
+const RULER_ANGLE_SHOW_MS = 700;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
 /** A pen resting this long after drawing snaps the drawing to a clean shape (SPEC §5). */
@@ -127,6 +143,8 @@ interface LiveStroke {
   straight: boolean;
   /** A pen stroke recognised as a shape: lifting places this item instead of the ink. */
   snap: ShapeItem | null;
+  /** The ruler edge this stroke follows (-1 top, 1 bottom), or 0. */
+  edge: -1 | 0 | 1;
   points: number[]; // page units: x, y, p, t
   t0: number;
   /** Screen-space velocity of the last segment, px/ms, for the one-frame prediction. */
@@ -142,6 +160,8 @@ export class Editor {
   readonly canPaste = signal(false);
   /** What the next press places instead of drawing (chosen from the Insert menu), or null. */
   readonly placing = signal<PlaceKind | null>(null);
+  /** The ruler on the page, or null when it is put away. */
+  readonly ruler = signal<Ruler | null>(null);
   /** Bumps whenever the view moves, so overlays (the text editor) can follow it. */
   readonly viewVersion = signal(0);
   /** Set by the text editor: opens it on a text box or a table cell. A draft is not on the page yet. */
@@ -175,6 +195,11 @@ export class Editor {
   private hidden = new Set<ID>();
   /** A shape being dragged out: press and current point, page units. */
   private placeDrag: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  /** Two fingers that came down on the ruler carry it instead of moving the page. */
+  private rulerGrab = false;
+  /** The ruler's turn before settling on 0°/45°/90°, so a snap never sticks. */
+  private rulerAngle = 0;
+  private rulerTurning: ReturnType<typeof setTimeout> | null = null;
   /** Rows and columns for the next table placed. */
   private tableShape = { rows: 3, cols: 3 };
   /** A table column border being dragged: the table, the column, and the page x it started at. */
@@ -308,7 +333,10 @@ export class Editor {
 
   private pushSample(s: Sample): void {
     const live = this.live!;
-    const [x, y] = screenToPage(this.view, s.x, s.y);
+    let [x, y] = screenToPage(this.view, s.x, s.y);
+    // a stroke begun on a ruler edge runs along it for its whole length
+    const ruler = this.ruler.peek();
+    if (live.edge && ruler) [x, y] = projectToEdge(ruler, live.edge, x, y);
     const p = capturePressure(live.pen, s.p, s.alt);
     const n = live.points.length;
     if (n >= 4) {
@@ -355,6 +383,7 @@ export class Editor {
           : new HoldDetector({ holdMs: highlighter ? STRAIGHTEN_HOLD_MS : SNAP_HOLD_MS, anywhere: true }),
       straight: false,
       snap: null,
+      edge: this.rulerEdgeAt(s),
       points: [],
       t0: s.t,
       vx: 0,
@@ -728,6 +757,97 @@ export class Editor {
   /** Where overlays such as the text editor go: over the canvas, under the toolbar. */
   get overlayHost(): HTMLElement {
     return this.stage;
+  }
+
+  // ---- ruler -------------------------------------------------------------------
+
+  /** Show the ruler across the middle of the screen, or put it away. */
+  toggleRuler(): void {
+    if (this.ruler.peek()) this.ruler.value = null;
+    else {
+      const { w, h } = this.layers.size;
+      const [x, y] = screenToPage(this.view, w / 2, h / 2);
+      this.rulerAngle = 0;
+      this.ruler.value = { x, y, angle: 0, length: RULER_LENGTH, width: RULER_WIDTH };
+    }
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** The ruler edge a pen press lands near (16 screen px), when the ruler is out. */
+  private rulerEdgeAt(s: Sample): -1 | 0 | 1 {
+    const r = this.ruler.peek();
+    if (!r) return 0;
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    return nearEdge(r, x, y, RULER_GRAB_PX / this.view.zoom);
+  }
+
+  private moveRuler(g: { start: boolean; prev: [number, number][]; next: [number, number][] }): void {
+    const r = this.ruler.peek();
+    const rect = this.layers.live.getBoundingClientRect();
+    const toPage = ([x, y]: [number, number]) => screenToPage(this.view, x - rect.left, y - rect.top);
+    const prev = g.prev.map(toPage) as [[number, number], [number, number]];
+    const next = g.next.map(toPage) as [[number, number], [number, number]];
+    if (g.start) {
+      const pad = RULER_GRAB_PX / this.view.zoom;
+      this.rulerGrab = !!r && prev.some(([x, y]) => onRuler(r, x, y, pad));
+      if (r) this.rulerAngle = r.angle;
+    }
+    if (!this.rulerGrab || !r) return;
+    const moved = rulerFromTwoFingers(prev, next, { ...r, angle: this.rulerAngle });
+    this.rulerAngle = moved.angle;
+    this.ruler.value = { ...moved, angle: snapAngle(moved.angle) };
+    // the angle shows while turning and a moment after
+    if (this.rulerTurning) clearTimeout(this.rulerTurning);
+    this.rulerTurning = setTimeout(() => {
+      this.rulerTurning = null;
+      this.liveDirty = true;
+      this.schedule();
+    }, RULER_ANGLE_SHOW_MS);
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  /** A translucent straightedge with ticks along both edges, and its angle while it turns. */
+  private drawRuler(): void {
+    const r = this.ruler.peek()!;
+    const { liveCtx: ctx, dpr } = this.layers;
+    const z = this.view.zoom * dpr;
+    ctx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
+    ctx.save();
+    ctx.translate(r.x, r.y);
+    ctx.rotate(r.angle);
+    const [hl, hw] = [r.length / 2, r.width / 2];
+    const ink = this.cssVar('--text');
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.roundRect(-hl, -hw, r.length, r.width, 6);
+    ctx.fill();
+    ctx.globalAlpha = 0.45;
+    ctx.strokeStyle = ink;
+    ctx.lineWidth = 1 / this.view.zoom;
+    ctx.stroke();
+    ctx.beginPath();
+    for (let u = -hl + RULER_TICK; u < hl; u += RULER_TICK) {
+      const n = Math.round((u + hl) / RULER_TICK);
+      const len = n % 5 === 0 ? 12 : 6;
+      ctx.moveTo(u, -hw);
+      ctx.lineTo(u, -hw + len);
+      ctx.moveTo(u, hw);
+      ctx.lineTo(u, hw - len);
+    }
+    ctx.stroke();
+    if (this.rulerTurning) {
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = ink;
+      ctx.font = `500 ${14 / this.view.zoom}px ${this.cssVar('--font-ui') || 'system-ui'}`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${rulerDegrees(r.angle)}°`, 0, 0);
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   // ---- table column borders --------------------------------------------------
@@ -1193,11 +1313,15 @@ export class Editor {
         if (performance.now() - this.gestureUndoAt < FIT_REVERTS_UNDO_MS) this.redo();
         this.gestureUndoAt = -Infinity;
         return this.fit();
+      case 'two':
+        return this.moveRuler(g);
       case 'pan':
+        if (this.rulerGrab) return;
         return this.setView(panBy(this.view, g.dx, g.dy));
       case 'tap':
         return this.tapAt(g.x, g.y);
       case 'pinch': {
+        if (this.rulerGrab) return;
         const r = this.layers.live.getBoundingClientRect();
         return this.setView(zoomAt(this.view, g.cx - r.left, g.cy - r.top, g.factor));
       }
@@ -1232,7 +1356,7 @@ export class Editor {
     this.inkDirty = true;
     this.paperDirty = true;
     this.viewVersion.value++;
-    if (this.live || this.sel || this.lasso) this.liveDirty = true;
+    if (this.live || this.sel || this.lasso || this.ruler.peek()) this.liveDirty = true;
     if (this.sel || this.pasteAt) this.updateSelectionSignal();
     this.schedule();
   }
@@ -1374,6 +1498,7 @@ export class Editor {
     liveCtx.setTransform(1, 0, 0, 1, 0, 0);
     liveCtx.clearRect(0, 0, this.layers.live.width, this.layers.live.height);
     this.drawLaser();
+    if (this.ruler.peek()) this.drawRuler();
     if (this.erase) this.drawEraserCircle(this.erase.sx, this.erase.sy);
     else if (this.lasso) this.drawLasso(this.lasso);
     else if (this.placeDrag) this.drawPlacing();
@@ -1583,6 +1708,7 @@ export class Editor {
         return s && !isItem(s) ? cachedOutline(s) : null;
       },
       items: () => [...this.elements.values()].filter(isItem),
+      ruler: () => this.ruler.peek(),
       /** Place an item as one undoable step (its bbox and z are filled in). */
       addItem: (item: Item) => {
         const it = { ...item, pageId: this.pageId, z: ++this.maxZ };
