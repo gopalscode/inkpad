@@ -81,3 +81,15 @@ export function dropOutline(id: ID): void {
   outlineCache.delete(id);
   pathCache.delete(id);
 }
+
+/** An outline moved by (dx, dy): a moved stroke's outline without running perfect-freehand again. */
+export function translateOutline(outline: number[][], dx: number, dy: number): number[][] {
+  return outline.map(([x, y]) => [x! + dx, y! + dy]);
+}
+
+/** Put a known outline in the cache, for a stroke whose shape is already known. */
+export function seedOutline(id: ID, outline: number[][]): void {
+  pathCache.delete(id);
+  outlineCache.delete(id);
+  touch(outlineCache, id, () => outline);
+}

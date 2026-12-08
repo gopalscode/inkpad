@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cachedOutline, inkBBox, strokeOutline } from '../../src/ink/outline';
+import { cachedOutline, inkBBox, seedOutline, strokeOutline, translateOutline } from '../../src/ink/outline';
 import { PEN_PRESETS } from '../../src/ink/pens';
 import { strokeBBox, type PenKind, type Stroke } from '../../src/model/types';
 
@@ -126,5 +126,34 @@ describe('highlighter outline', () => {
     const xs = strokeOutline(hl()).map(([x]) => x!);
     expect(Math.min(...xs)).toBeGreaterThan(-2);
     expect(Math.max(...xs)).toBeLessThan(102);
+  });
+});
+
+describe('translateOutline', () => {
+  it('matches the outline computed from scratch after a move', () => {
+    const s = ramp('fountain');
+    const moved = {
+      ...s,
+      id: 'moved',
+      points: s.points.map((v, i) => (i % 4 === 0 ? v + 37.5 : i % 4 === 1 ? v - 12 : v)),
+    };
+    const fresh = strokeOutline(moved);
+    const shifted = translateOutline(strokeOutline(s), 37.5, -12);
+    expect(shifted.length).toBe(fresh.length);
+    shifted.forEach(([x, y], i) => {
+      expect(x).toBeCloseTo(fresh[i]![0]!, 2);
+      expect(y).toBeCloseTo(fresh[i]![1]!, 2);
+    });
+  });
+
+  it('seedOutline makes the cache return a given outline without recomputing', () => {
+    const s = ramp('mono', 11, 'seeded');
+    const o = [
+      [1, 2],
+      [3, 4],
+      [5, 6],
+    ];
+    seedOutline(s.id, o);
+    expect(cachedOutline(s)).toBe(o);
   });
 });

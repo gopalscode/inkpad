@@ -59,7 +59,20 @@ async function boot(): Promise<void> {
       void s.value;
     for (const t of INK_TOOLS) void tools.ink[t].value;
     clearTimeout(toolsTimer);
-    toolsTimer = setTimeout(() => void repo.saveTools(tools.toJSON()), 300);
+    toolsTimer = setTimeout(saveToolsNow, 300);
+  });
+  // iOS suspends timers once the app is put away, so a pending save goes out now
+  function saveToolsNow() {
+    clearTimeout(toolsTimer);
+    toolsTimer = undefined;
+    void repo.saveTools(tools.toJSON());
+  }
+  const flushTools = () => {
+    if (toolsTimer !== undefined) saveToolsNow();
+  };
+  addEventListener('pagehide', flushTools);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushTools();
   });
 
   const editor = new Editor(

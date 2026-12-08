@@ -113,6 +113,8 @@ export function mountHoldRing(editor: Editor): () => void {
         else if (slot === null) done();
         // lifting in the middle leaves the ring open for a tap
       },
+      // a system cancel is not a choice: close with no change
+      cancel: done,
     };
   };
 

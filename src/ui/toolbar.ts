@@ -1,6 +1,6 @@
 import { createElement, Redo2, Undo2, type IconNode } from 'lucide';
 import { penArt } from './penArt';
-import { effect, type Signal } from '../app/signal';
+import { effect, signal, type Signal } from '../app/signal';
 import type { Editor } from '../editor/editor';
 import { PEN_PRESETS } from '../ink/pens';
 import { displayColor } from '../tools/palette';
@@ -153,13 +153,15 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     }
   };
   document.addEventListener('keydown', onKey);
-  const repaint = () => paintTips();
+  // the scheme as a signal, so everything that shades by theme re-renders when it flips
+  const isDark = signal(dark.matches);
+  const repaint = () => (isDark.value = dark.matches);
   dark.addEventListener('change', repaint);
 
   /** Each tool's tip shows its own colour, adapted to the theme like the ink itself. */
   function paintTips() {
     for (const t of INK_TOOLS) {
-      const c = displayColor(tools.ink[t].value.color, dark.matches);
+      const c = displayColor(tools.ink[t].value.color, isDark.value);
       toolButtons.get(t)!.style.setProperty('--tip', c);
     }
   }
@@ -178,7 +180,7 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
         : target === 'selection'
           ? editor.selectionColor()
           : tools.ink[target].value.color;
-      swatch.style.setProperty('--c', c ? displayColor(c, dark.matches) : 'transparent');
+      swatch.style.setProperty('--c', c ? displayColor(c, isDark.value) : 'transparent');
       colorBtn.dataset.target = target ?? 'none';
       colorBtn.toggleAttribute('data-mixed', target === 'selection' && !c);
       if (!target && popoverAnchor() === colorBtn) closePopover();

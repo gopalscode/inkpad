@@ -4,13 +4,22 @@ import { SpatialGrid } from '../canvas/grid';
 import { createLayers, type Layers } from '../canvas/layers';
 import { TileCache } from '../canvas/tiles';
 import { pageToScreen, panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
-import { cachedOutline, dropOutline, inkBBox, outlineToPath, strokeOutline } from '../ink/outline';
+import {
+  cachedOutline,
+  dropOutline,
+  inkBBox,
+  outlinePath,
+  outlineToPath,
+  seedOutline,
+  strokeOutline,
+  translateOutline,
+} from '../ink/outline';
 import { capturePressure } from '../ink/pens';
 import { paintStrokes } from '../ink/paint';
 import { HoldDetector } from '../input/hold';
 import { displayColor } from '../tools/palette';
 import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
-import { straightLine } from '../tools/straighten';
+import { drawnFar, straightLine } from '../tools/straighten';
 import { EraseSession, eraserRadius, type EraseDelta } from '../tools/eraser';
 import { applyMatrix } from '../tools/transform';
 import { VanishingInk } from '../tools/laser';
@@ -30,6 +39,7 @@ import type { PageRepo, SaveStatus } from '../storage/repo';
 export interface ClientHoldSession {
   move(x: number, y: number): void;
   end(x: number, y: number): void;
+  cancel(): void;
 }
 
 export interface EditorInit {
@@ -48,6 +58,8 @@ const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
+/** A highlighter line must reach this far (screen px) before a hold straightens it. */
+const STRAIGHTEN_MIN_PX = 12;
 /** Laser: our own warm red, a constant 5 px on screen at any zoom. */
 const LASER_COLOR = '#ff4b3a';
 const LASER_WIDTH_PX = 5;
@@ -307,7 +319,9 @@ export class Editor {
     this.straightenTimer = setTimeout(() => {
       this.straightenTimer = null;
       const live = this.live;
-      if (!live || live.hold !== hold || !hold.fire()) return;
+      if (!live || live.hold !== hold) return;
+      // resting before the line is drawn is not a hold to straighten (the next move re-arms)
+      if (!drawnFar(live.points, STRAIGHTEN_MIN_PX / this.view.zoom) || !hold.fire()) return;
       live.straight = true;
       live.points = straightLine(live.points);
       this.liveDirty = true;
@@ -377,6 +391,7 @@ export class Editor {
     return {
       move: (p) => ring.move(r.left + p.x, r.top + p.y),
       end: (p) => ring.end(r.left + p.x, r.top + p.y),
+      cancel: () => ring.cancel(),
     };
   }
 
@@ -715,9 +730,18 @@ export class Editor {
         if (!s) return;
         const next =
           cmd.type === 'transform' ? applyMatrix(s, cmd.matrix) : { ...s, ...(cmd.after[i] ?? {}) };
+        // A move or a colour/order change keeps the shape: reuse the outline instead of
+        // re-running perfect-freehand for every stroke (thousands in a big selection).
+        const [a, b, c, d, e, f] = cmd.type === 'transform' ? cmd.matrix : [1, 0, 0, 1, 0, 0];
+        const sameShape =
+          a === 1 && b === 0 && c === 0 && d === 1 && (cmd.type === 'transform' || next.size === s.size);
+        const kept = sameShape ? translateOutline(cachedOutline(s), e, f) : null;
         this.removeFromMemory(s);
         this.tiles.invalidate(s.bbox);
-        next.bbox = inkBBox(next);
+        if (kept) {
+          seedOutline(next.id, kept);
+          next.bbox = [s.bbox[0] + e, s.bbox[1] + f, s.bbox[2] + e, s.bbox[3] + f];
+        } else next.bbox = inkBBox(next);
         this.addToMemory(next);
         this.tiles.invalidate(next.bbox);
         puts.push(next);
@@ -854,7 +878,20 @@ export class Editor {
     if (this.liveDirty) this.renderLive();
   };
 
+  private cssVars = new Map<string, string>();
+
+  /** A theme colour from CSS, read once per theme rather than on every frame. */
+  private cssVar(name: string): string {
+    let v = this.cssVars.get(name);
+    if (v === undefined) {
+      v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      this.cssVars.set(name, v);
+    }
+    return v;
+  }
+
   private onSchemeChange = (): void => {
+    this.cssVars.clear();
     this.paperDirty = true;
     // default ink changes shade with the theme
     this.tiles.invalidateAll();
@@ -876,7 +913,7 @@ export class Editor {
     const y0 = Math.floor(y / step) * step;
     const x1 = x + size.w / zoom;
     const y1 = y + size.h / zoom;
-    bgCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--paper-dot').trim();
+    bgCtx.fillStyle = this.cssVar('--paper-dot');
     bgCtx.beginPath();
     for (let py = y0; py <= y1; py += step) {
       const sy = (py - y) * zoom * dpr;
@@ -1010,7 +1047,7 @@ export class Editor {
   }
 
   private accent(): string {
-    return getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#2f5bd3';
+    return this.cssVar('--accent') || '#2f5bd3';
   }
 
   /** The lasso being drawn: a dashed accent line, closed back to its start. */
@@ -1045,7 +1082,7 @@ export class Editor {
       for (const s of this.selected().sort((a, b) => a.z - b.z)) {
         liveCtx.globalAlpha = s.opacity;
         liveCtx.fillStyle = displayColor(s.color, this.dark);
-        liveCtx.fill(outlineToPath(cachedOutline(s)));
+        liveCtx.fill(outlinePath(s));
       }
       liveCtx.globalAlpha = 1;
     }
@@ -1068,8 +1105,7 @@ export class Editor {
     liveCtx.moveTo(tx, ty);
     liveCtx.lineTo(kx, ky);
     liveCtx.stroke();
-    liveCtx.fillStyle =
-      getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fff';
+    liveCtx.fillStyle = this.cssVar('--paper') || '#fff';
     for (const [x, y] of [...box, [kx, ky] as [number, number]]) {
       liveCtx.beginPath();
       liveCtx.arc(x, y, 5, 0, Math.PI * 2);
@@ -1084,8 +1120,7 @@ export class Editor {
     const r = this.tools.eraser.peek().size / 2;
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     liveCtx.lineWidth = 1;
-    liveCtx.strokeStyle =
-      getComputedStyle(document.documentElement).getPropertyValue('--text-2').trim() || '#5e554a';
+    liveCtx.strokeStyle = this.cssVar('--text-2') || '#5e554a';
     liveCtx.beginPath();
     liveCtx.arc(sx, sy, r, 0, Math.PI * 2);
     liveCtx.stroke();

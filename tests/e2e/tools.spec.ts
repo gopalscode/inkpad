@@ -134,6 +134,9 @@ test('lasso a stroke, drag it, and one undo puts it back', async ({ page }) => {
   const x0 = await firstX(page);
   await drawPen(page, line(200, 200, 260, 300, 12)); // drag from inside the selection
   expect((await firstX(page))! - x0!).toBeCloseTo(60, 0);
+  // the moved ink is painted where it now is (its outline is reused, not recomputed)
+  expect((await inkPixel(page, 260, 300))[3]).toBeGreaterThan(0);
+  expect((await inkPixel(page, 120, 200))[3]).toBe(0);
   await hook(page, (h) => h.undo());
   expect(await firstX(page)).toBeCloseTo(x0!, 1);
   expect(await hook(page, (h) => h.strokeCount())).toBe(1);
@@ -392,4 +395,24 @@ test('dragging the hue strip over a selection recolours it once, as one undo ste
   expect(after).not.toBe('#1d1b19');
   await hook(page, (h) => h.undo());
   expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#1d1b19');
+});
+
+test('a tool change saves at once when the app is put away', async ({ page }) => {
+  await page.evaluate(() => {
+    const h = (window as unknown as { __inkpad: Hook }).__inkpad;
+    h.setTool('eraser');
+    window.dispatchEvent(new PageTransitionEvent('pagehide'));
+  });
+  await flush(page);
+  await page.reload();
+  await expect(page.locator('#app[data-ready="true"]')).toBeVisible();
+  expect(await hook(page, (h) => h.tool())).toBe('eraser');
+});
+
+test('the colour circle follows a theme switch', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  const dot = page.locator('.tb-color .color-dot');
+  await expect(dot).toHaveAttribute('style', /--c: #1d1b19/);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(dot).toHaveAttribute('style', /--c: #ebe6dc/);
 });

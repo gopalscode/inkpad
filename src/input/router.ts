@@ -28,7 +28,10 @@ export interface RouterHandlers {
 /** Receives the rest of a pen contact after a hold was accepted. */
 export interface HoldSession {
   move(s: Sample): void;
+  /** The pen lifted: a deliberate pick. */
   end(s: Sample): void;
+  /** The system cancelled the contact (a banner, a gesture): pick nothing. */
+  cancel(): void;
 }
 
 type AltitudeEvent = PointerEvent & { altitudeAngle?: number };
@@ -54,7 +57,6 @@ export class PointerRouter {
   private readonly holdDetector: HoldDetector;
   private holdTimer: ReturnType<typeof setTimeout> | null = null;
   private holdAt: Sample | null = null;
-  private lastPenSample: Sample | null = null;
   private held: HoldSession | null = null;
   private readonly listeners: [string, (e: PointerEvent) => void][];
 
@@ -125,7 +127,7 @@ export class PointerRouter {
     const s = this.sample(e);
     this.h.strokeStart(s, e);
     if (e.pointerType === 'pen' && this.h.hold) {
-      this.holdAt = this.lastPenSample = s;
+      this.holdAt = s;
       this.holdDetector.down(s);
       this.armHoldTimer();
     }
@@ -198,11 +200,11 @@ export class PointerRouter {
       return;
     }
     if (e.pointerId === this.drawingId && this.held) {
-      this.held.move((this.lastPenSample = this.sample(e)));
+      this.held.move(this.sample(e));
       return;
     }
     if (e.pointerId === this.drawingId) {
-      if (this.drawingType === 'pen') this.holdDetector.move((this.lastPenSample = this.sample(e)));
+      if (this.drawingType === 'pen') this.holdDetector.move(this.sample(e));
       const coalesced = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : [];
       const events = coalesced.length ? coalesced : [e];
       this.h.strokeMove(events.map((ev) => this.sample(ev)));
@@ -234,9 +236,8 @@ export class PointerRouter {
   private onCancel = (e: PointerEvent): void => {
     if (e.pointerId === this.drawingId && this.held) {
       const session = this.held;
-      const last = this.lastPenSample ?? this.sample(e);
       this.finishDrawing();
-      session.end(last);
+      session.cancel();
       return;
     }
     if (e.pointerId === this.drawingId) {

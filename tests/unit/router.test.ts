@@ -177,13 +177,17 @@ describe('PointerRouter', () => {
 });
 
 describe('PointerRouter hold', () => {
-  let session: { move: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> };
+  let session: {
+    move: ReturnType<typeof vi.fn>;
+    end: ReturnType<typeof vi.fn>;
+    cancel: ReturnType<typeof vi.fn>;
+  };
   let hold: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     vi.useFakeTimers();
     router.destroy();
-    session = { move: vi.fn(), end: vi.fn() };
+    session = { move: vi.fn(), end: vi.fn(), cancel: vi.fn() };
     hold = vi.fn(() => session);
     router = new PointerRouter(el, { ...h, hold } as unknown as RouterHandlers, {
       drawWithFinger: () => finger,
@@ -239,11 +243,13 @@ describe('PointerRouter hold', () => {
     expect(h.strokeEnd).toHaveBeenCalledOnce();
   });
 
-  it('a cancelled contact ends the hold session too', () => {
+  it('a cancelled contact cancels the hold session instead of picking', () => {
     pen('pointerdown', 100, 100);
     wait(500);
-    pen('pointercancel', 100, 100);
-    expect(session.end).toHaveBeenCalledOnce();
+    pen('pointermove', 160, 100);
+    pen('pointercancel', 160, 100);
+    expect(session.cancel).toHaveBeenCalledOnce();
+    expect(session.end).not.toHaveBeenCalled();
     expect(h.strokeCancel).not.toHaveBeenCalled();
   });
 });
