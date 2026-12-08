@@ -123,3 +123,39 @@ These override anything above or in the brief.
 10. **What CI enforces:** lint, typecheck, unit tests, functional E2E in WebKit (iPad Pro 11 profile) and Chromium, and the bundle-size budget. Performance traces run in Chromium as a regression guard only. iPad feel and performance (pressure, hover, latency, 60 fps) are verified on the manual checklist, and WebKit E2E does not claim to cover them.
 11. **CSP (meta tag):** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self'; worker-src 'self' blob:; connect-src 'self' https://api.anthropic.com; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'none'`. Runtime styles are set through the CSSOM, never inline style attributes. The service worker is registered from an external script (`injectRegister: 'script'`). `frame-ancestors` can't be set from a meta tag on Pages (accepted).
 12. **Scope drift:** no `src/audio/` folder in v1.0; `Asset.kind` keeps `"audio"` for v1.1. Search in M4 covers titles, folders, tags and text boxes. PDF text joins in M5 and Claude-converted handwriting in M7.
+
+---
+
+## 9. Feature map against Notes, OneNote, GoodNotes and Notability (2026-12-08)
+
+The owner asked for parity with the apps people already love, and for a repo people respect. This section records the comparison and how each gap is scheduled. It overrides the milestone list in §2 where they differ.
+
+| Feature | Notes | OneNote | GoodNotes / Notability | Inkpad |
+|---|---|---|---|---|
+| Pressure pens, highlighter, erasers, lasso with transforms, colours | yes | yes | yes | **done (v0.2)** |
+| Laser pointer, hover preview | yes | partial | yes | **done (v0.2)** |
+| Quick tool switch at the Pencil | double-tap / squeeze | double-tap | double-tap | **hold ring (v0.2)**: Safari never passes double-tap or squeeze to web pages |
+| Paper styles on an endless board (plain, dotted, ruled, grid) | lines and grids | rule lines, grid | templates | **M3** (moved up from M4) |
+| Shape snap, shape tool, ruler | yes | yes | yes | M3 |
+| Tables you can resize and type into | yes | yes | no | **M3**, as a table item (not only a stamp) |
+| One-tap DSA and flowchart diagrams | no | no | no | M3: Inkpad's own edge |
+| Text boxes | yes | yes | yes | M3 |
+| Notebooks, folders, page list, quick switcher between notes | folders | notebooks, sections, pages | notebooks, tabs | **M4**, with a sidebar and a quick switcher |
+| Paged notebooks and page templates (Cornell, isometric and more) | no | page templates | yes | M4 |
+| Search, tags, favourites, trash | yes | yes | yes | M4 |
+| Images, PDF import and annotation, PDF and PNG export | yes | yes | yes | M5 |
+| Version history and backup | iCloud | OneDrive | iCloud | M6, local and private |
+| Handwriting to text, search inside handwriting, maths help | yes | yes | yes | M7 via the owner's own Claude key |
+| Textured pencil pen | yes | yes | yes | M8 |
+| Zoom writing window | no | no | GoodNotes | M8 |
+| Links between pages | yes | yes | no | v1.1 |
+| Audio synced to ink | no | partial | Notability | v1.1 (see §2) |
+| Sticky notes, custom stamps, flashcards | partial | no | GoodNotes | v1.1 |
+| Real-time collaboration and cloud sync | iCloud | yes | yes | **not planned**: no server, notes stay on the device |
+
+**Milestones from here:**
+3. v0.3 Paper and diagrams: paper styles for the board, shape snap and shape tool, stamps, table items, text boxes, ruler.
+4. v0.4 Library: notebooks and folders, sidebar page list and quick switcher, paged mode and templates, search, trash. Then `/unslop`.
+5. v0.5 Media. 6. v0.6 Safety. 7. v0.7 Claude. 8. v0.8 Polish (adds the pencil pen and the zoom window). 9. v1.0 Release.
+
+**A repo people respect:** the README leads with a short screen recording and real screenshots in both themes, states plainly what Inkpad does and doesn't do, and explains install, privacy and architecture. It's updated at every milestone, not only at v1.0.
