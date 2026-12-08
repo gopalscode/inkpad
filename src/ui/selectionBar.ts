@@ -8,7 +8,8 @@ const GAP_ABOVE = ROTATE_OFFSET_PX + 22;
 const EDGE = 8;
 
 /**
- * The floating menu above a lasso selection (Copy, Duplicate, Delete, Front, Back), or a lone
+ * The floating menu above a selection (Edit and table rows and columns when they apply, then Copy,
+ * Duplicate, Delete, Front, Back), or a lone
  * Paste where the lasso tapped. Lives outside the stage, which cancels touches for drawing.
  */
 export function mountSelectionBar(editor: Editor): () => void {
@@ -34,6 +35,9 @@ export function mountSelectionBar(editor: Editor): () => void {
   const front = item('Front', () => editor.restack(true));
   const back = item('Back', () => editor.restack(false));
   const paste = item('Paste', () => editor.paste());
+  const edit = item('Edit', () => editor.editSelection());
+  const row = item('Add row', () => editor.growTable('row'));
+  const col = item('Add column', () => editor.growTable('col'));
 
   const stop = effect(() => {
     const sel = editor.selection.value;
@@ -42,7 +46,11 @@ export function mountSelectionBar(editor: Editor): () => void {
       bar.hidden = true;
       return;
     }
-    bar.replaceChildren(...(sel.count ? [copy, dup, del, front, back] : canPaste ? [paste] : []));
+    const typing = sel.count && editor.selectionEditable() ? [edit] : [];
+    const table = sel.count && editor.selectedTable() ? [row, col] : [];
+    bar.replaceChildren(
+      ...(sel.count ? [...typing, ...table, copy, dup, del, front, back] : canPaste ? [paste] : []),
+    );
     bar.hidden = bar.childElementCount === 0;
     if (bar.hidden) return;
     const { width, height } = bar.getBoundingClientRect();

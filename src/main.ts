@@ -8,11 +8,14 @@ import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
 import { mountSelectionBar } from './ui/selectionBar';
 import { mountHoldRing } from './ui/holdRing';
+import { mountTextEditor } from './ui/textEditor';
+import type { PaperSpec } from './canvas/paper';
 import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
 import { openWithTimeout } from './storage/open';
 import { ulid } from './model/ulid';
+import type { Item } from './items/types';
 import type { Stroke } from './model/types';
 
 async function boot(): Promise<void> {
@@ -37,14 +40,21 @@ async function boot(): Promise<void> {
 
   let restore: Awaited<ReturnType<PageRepo['loadView']>> = null;
   let strokes: Stroke[] = [];
+  let items: Item[] = [];
   let history: PersistedHistory = { entries: [], cursor: 0 };
+  let paper: PaperSpec | undefined;
   if (db) {
     const def = await repo.ensureDefaultNotebook();
     const saved = await repo.loadView();
     ids.pageId = route.p ?? saved?.pageId ?? def.pageId;
     ids.notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
     restore = saved && saved.pageId === ids.pageId ? saved : null;
-    [strokes, history] = await Promise.all([repo.loadStrokes(ids.pageId), repo.loadHistory(ids.pageId)]);
+    [strokes, items, history, paper] = await Promise.all([
+      repo.loadStrokes(ids.pageId),
+      repo.loadItems(ids.pageId),
+      repo.loadHistory(ids.pageId),
+      repo.loadPaper(ids.pageId),
+    ]);
   }
   const { notebookId, pageId } = ids;
 
@@ -55,7 +65,16 @@ async function boot(): Promise<void> {
   let toolsTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
     // read every setting so any change re-runs this, then save once things settle
-    for (const s of [tools.tool, tools.eraser, tools.lasso, tools.laser, tools.recents, tools.favourites])
+    for (const s of [
+      tools.tool,
+      tools.eraser,
+      tools.lasso,
+      tools.laser,
+      tools.shape,
+      tools.stampRecents,
+      tools.recents,
+      tools.favourites,
+    ])
       void s.value;
     for (const t of INK_TOOLS) void tools.ink[t].value;
     clearTimeout(toolsTimer);
@@ -84,13 +103,16 @@ async function boot(): Promise<void> {
       view: restore ? { x: restore.x, y: restore.y, zoom: restore.zoom } : { x: 0, y: 0, zoom: 1 },
       tools,
       strokes,
+      items,
       history,
+      paper,
     },
     { drawWithFinger: () => false, saveStatus },
   );
   mountToolbar(app, editor, saveStatus);
   mountSelectionBar(editor);
   mountHoldRing(editor);
+  mountTextEditor(editor);
   if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }

@@ -2,6 +2,8 @@ import { signal, type Signal } from '../app/signal';
 import { PEN_PRESETS } from '../ink/pens';
 import type { PenKind } from '../model/types';
 import { isHex } from './palette';
+import { SHAPE_KINDS } from '../items/shapes';
+import type { Fill, ShapeKind } from '../items/types';
 
 export type PenToolId = PenKind;
 export type InkToolId = PenToolId | 'highlighter';
@@ -20,6 +22,10 @@ export interface EraserSettings {
 }
 export interface LassoSettings {
   mode: 'free' | 'rect';
+}
+export interface ShapeSettings {
+  kind: ShapeKind;
+  fill: Fill;
 }
 export interface LaserSettings {
   delayMs: number;
@@ -66,6 +72,10 @@ export class ToolState {
   readonly eraser = signal<EraserSettings>({ mode: 'partial', size: 16, switchBack: false });
   readonly lasso = signal<LassoSettings>({ mode: 'free' });
   readonly laser = signal<LaserSettings>({ delayMs: 2500 });
+  /** The shape the Insert menu places next, and how it is filled. */
+  readonly shape = signal<ShapeSettings>({ kind: 'rect', fill: 'none' });
+  /** Diagram ids placed most recently first (the picker shows them on top). */
+  readonly stampRecents = signal<string[]>([]);
   readonly recents = signal<string[]>([]);
   readonly favourites = signal<string[]>([]);
   private prev: ToolId = 'ballpoint';
@@ -93,6 +103,8 @@ export class ToolState {
       eraser: this.eraser.peek(),
       lasso: this.lasso.peek(),
       laser: this.laser.peek(),
+      shape: this.shape.peek(),
+      stampRecents: this.stampRecents.peek(),
       recents: this.recents.peek(),
       favourites: this.favourites.peek(),
     };
@@ -127,6 +139,15 @@ export class ToolState {
     }
     if (isObj(v.lasso)) s.lasso.value = { mode: v.lasso.mode === 'rect' ? 'rect' : 'free' };
     if (isObj(v.laser)) s.laser.value = { delayMs: num(v.laser.delayMs, 1000, 5000, 2500) };
+    if (isObj(v.shape))
+      s.shape.value = {
+        kind: SHAPE_KINDS.includes(v.shape.kind as ShapeKind) ? (v.shape.kind as ShapeKind) : 'rect',
+        fill: v.shape.fill === 'solid' || v.shape.fill === 'tint' ? v.shape.fill : 'none',
+      };
+    if (Array.isArray(v.stampRecents))
+      s.stampRecents.value = v.stampRecents
+        .filter((x): x is string => typeof x === 'string' && /^[a-z0-9-]{1,32}$/.test(x))
+        .slice(0, 8);
     const colors = (x: unknown) =>
       Array.isArray(x) ? x.filter((c): c is string => typeof c === 'string' && isHex(c)).slice(0, 8) : [];
     s.recents.value = colors(v.recents);

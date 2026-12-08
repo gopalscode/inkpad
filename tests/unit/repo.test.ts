@@ -4,6 +4,7 @@ import { unwrap } from 'idb';
 import { openInkpadDB, type InkpadDB } from '../../src/storage/db';
 import { PageRepo, type SaveStatus } from '../../src/storage/repo';
 import { History } from '../../src/model/history';
+import { rect } from './fixtures';
 import { strokeBBox, type Stroke } from '../../src/model/types';
 
 let n = 0;
@@ -89,6 +90,25 @@ describe('PageRepo', () => {
     await repo.flush();
     expect((await repo.loadStrokes(pageId)).map((s) => s.id)).toEqual(['s3']);
     expect(statuses.at(-1)).toBe('saved');
+  });
+
+  it('loadItems drops damaged item records instead of failing to open the page', async () => {
+    const { pageId } = await repo.ensureDefaultNotebook();
+    const good = { ...rect('good'), pageId };
+    const noBox = { ...rect('nobox'), pageId, bbox: undefined };
+    const badKind = { ...rect('kind'), pageId, kind: 'video' };
+    const badMatrix = { ...rect('matrix'), pageId, transform: [1, 0, 0, 1, Number.NaN, 0] };
+    const noData = { ...rect('data'), pageId, data: null };
+    const badCells = {
+      ...rect('cells'),
+      pageId,
+      kind: 'table',
+      data: { cols: [80], rows: [30], cells: 'oops', color: '#111', size: 16 },
+    };
+    const tx = db.transaction('items', 'readwrite');
+    for (const r of [good, noBox, badKind, badMatrix, noData, badCells]) await tx.store.put(r as never);
+    await tx.done;
+    expect((await repo.loadItems(pageId)).map((i) => i.id)).toEqual(['good']);
   });
 
   it('persists history with its cursor in the same write', async () => {
@@ -264,5 +284,58 @@ describe('transform and style saves', () => {
     await repo.flush();
     const [stored] = await repo.loadStrokes('p1');
     expect(Array.from(stored!.points)).toEqual([50, 50, 0.5, 0]);
+  });
+});
+
+describe('page paper', () => {
+  it('a page starts dotted, and a chosen paper is saved on the page', async () => {
+    const repo = new PageRepo(db, () => {});
+    const { pageId } = await repo.ensureDefaultNotebook();
+    expect((await repo.loadPaper(pageId)).template).toBe('dotted');
+    await repo.setPaper(pageId, { template: 'ruled', color: 'theme' });
+    expect((await repo.loadPaper(pageId)).template).toBe('ruled');
+    expect((await db.get('pages', pageId))!.paper.template).toBe('ruled');
+  });
+
+  it('an unknown page or no database reads as dotted', async () => {
+    expect((await new PageRepo(db, () => {}).loadPaper('nope')).template).toBe('dotted');
+    expect((await new PageRepo(null, () => {}).loadPaper('nope')).template).toBe('dotted');
+  });
+});
+
+describe('items', () => {
+  it('an add holding a stroke and an item saves each in its own store, and undo history survives', async () => {
+    const { pageId } = await repo.ensureDefaultNotebook();
+    const r = { ...rect('i1'), pageId };
+    const s = { ...stroke('s1'), pageId };
+    const h = new History();
+    const cmd = { type: 'add' as const, strokes: [s, r] };
+    h.push(cmd);
+    repo.apply(pageId, cmd, h.persistable());
+    await repo.flush();
+    expect((await repo.loadStrokes(pageId)).map((x) => x.id)).toEqual(['s1']);
+    expect((await repo.loadItems(pageId)).map((x) => x.id)).toEqual(['i1']);
+    expect((await db.get('items', 'i1'))!.kind).toBe('shape');
+
+    // reopen: the history replays, and undoing removes the item from its store
+    const back = await repo.loadHistory(pageId);
+    const reopened = new History(back.entries, back.cursor);
+    const undo = reopened.undo()!;
+    repo.apply(pageId, undo, reopened.persistable());
+    await repo.flush();
+    expect(await repo.loadItems(pageId)).toEqual([]);
+    expect(await repo.loadStrokes(pageId)).toEqual([]);
+  });
+
+  it('a transform of an item writes the moved item', async () => {
+    const r = rect('i2');
+    repo.apply(
+      'p1',
+      { type: 'transform', ids: ['i2'], matrix: [1, 0, 0, 1, 5, 5] },
+      { entries: [], cursor: 0 },
+      [{ ...r, transform: [1, 0, 0, 1, 5, 5] }],
+    );
+    await repo.flush();
+    expect((await db.get('items', 'i2'))!.transform).toEqual([1, 0, 0, 1, 5, 5]);
   });
 });

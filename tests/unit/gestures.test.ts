@@ -21,8 +21,16 @@ describe('GestureRecognizer', () => {
     expect(tap(new GestureRecognizer(), 2, 0, 300)).toEqual([]);
   });
 
-  it('a one-finger tap does nothing', () => {
-    expect(tap(new GestureRecognizer(), 1, 0)).toEqual([]);
+  it('a one-finger tap is a tap where the finger went down', () => {
+    expect(tap(new GestureRecognizer(), 1, 0)).toEqual([{ type: 'tap', x: 100, y: 100 }]);
+  });
+
+  it('a one-finger touch that moves or lingers is not a tap', () => {
+    const g = new GestureRecognizer();
+    g.down(0, 100, 100, 0);
+    g.move(0, 130, 100, 50);
+    expect(g.up(0, 100)).toEqual([]);
+    expect(tap(new GestureRecognizer(), 1, 0, 400)).toEqual([]);
   });
 
   it('a two-finger double tap is undo then fit (the editor reverts that undo), never a second undo', () => {

@@ -42,6 +42,19 @@ describe('ToolState', () => {
     expect(ToolState.fromJSON({ tool: 'nope', ink: 5 }).toJSON()).toEqual(d);
   });
 
+  it('remembers the shape and fill to insert, and rejects unknown ones', () => {
+    const s = new ToolState();
+    s.shape.value = { kind: 'ellipse', fill: 'tint' };
+    expect(ToolState.fromJSON(JSON.parse(JSON.stringify(s.toJSON()))).shape.peek()).toEqual({
+      kind: 'ellipse',
+      fill: 'tint',
+    });
+    expect(ToolState.fromJSON({ shape: { kind: 'star', fill: 'glow' } }).shape.peek()).toEqual({
+      kind: 'rect',
+      fill: 'none',
+    });
+  });
+
   it('clamps the laser delay to 1..5 s', () => {
     expect(ToolState.fromJSON({ laser: { delayMs: 99999 } }).laser.value.delayMs).toBe(5000);
   });

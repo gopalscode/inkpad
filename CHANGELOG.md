@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.3.0 — Paper and diagrams (2026-12-08)
+
+- Paper menu: plain, dotted, ruled or grid, chosen per page and remembered
+- Shapes, text, tables and diagrams are vector items in the same model as ink, so the lasso,
+  eraser, undo and z order work on both
+- Shape tool with nine shapes (line, arrow, double arrow, rectangle, rounded rectangle, ellipse,
+  triangle, diamond, polygon) and no, solid or tinted fill
+- Hold still at the end of a drawn circle, box, triangle, diamond or arrow and it snaps into a
+  clean shape
+- Text boxes and tables you type into. Tables grow by a row or column from the selection menu,
+  columns resize by dragging their border, and Tab moves to the next cell
+- Ruler: two fingers move and turn it, it snaps to 45° steps, and a Pencil line along its edge
+  comes out straight
+- Diagrams picker with live previews and a Recent row: arrays, matrices, linked lists, stacks,
+  queues, trees, graphs, hash tables, call frames, pointers, flowchart blocks, Venn diagrams,
+  number lines and axes. Each is placed as one group
+- Fixes: text and tables drawn after a highlighter were faded; touches inside a text box were
+  ignored; undo while typing could lose the text; damaged item records could stop a page opening;
+  text drawn before its font loaded could leave stray letters at tile edges
+
 ## v0.2.0 — Tools (2026-12-08)
 
 - Tool tray with every tool drawn as a real object. Tap the tool in hand for its options: width

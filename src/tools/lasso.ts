@@ -1,4 +1,6 @@
-import { POINT_STRIDE, type BBox, type ID, type Stroke } from '../model/types';
+import { POINT_STRIDE, type BBox, type ID } from '../model/types';
+import { isItem, type Element } from '../items/types';
+import { itemInPolygon } from '../items/geometry';
 
 /** Even-odd ray cast. polygon is flat x, y pairs in page units. */
 export function pointInPolygon(x: number, y: number, polygon: number[]): boolean {
@@ -63,14 +65,21 @@ export class PolygonTester {
   }
 }
 
-/** A stroke is selected when at least half of its points fall inside the lasso. */
-export function selectByLasso(strokes: Iterable<Stroke>, polygon: number[]): ID[] {
+/**
+ * A stroke is selected when at least half of its points fall inside the lasso; an item when most of
+ * its box does (3 of its 4 corners and centre).
+ */
+export function selectByLasso(strokes: Iterable<Element>, polygon: number[]): ID[] {
   const out: ID[] = [];
   if (polygon.length < 6) return out;
   const tester = new PolygonTester(polygon);
   const [l, t, r, b] = tester.box;
   for (const s of strokes) {
     if (s.bbox[2] < l || s.bbox[0] > r || s.bbox[3] < t || s.bbox[1] > b) continue;
+    if (isItem(s)) {
+      if (itemInPolygon(s, (x, y) => tester.contains(x, y))) out.push(s.id);
+      continue;
+    }
     const n = s.points.length / POINT_STRIDE;
     let inside = 0;
     let seen = 0;
@@ -92,7 +101,7 @@ export function rectPolygon(x0: number, y0: number, x1: number, y1: number): num
   return [l, t, r, t, r, b, l, b];
 }
 
-export function selectionBBox(strokes: Iterable<Stroke>): BBox {
+export function selectionBBox(strokes: Iterable<{ bbox: BBox }>): BBox {
   const b: BBox = [Infinity, Infinity, -Infinity, -Infinity];
   for (const s of strokes) {
     b[0] = Math.min(b[0], s.bbox[0]);

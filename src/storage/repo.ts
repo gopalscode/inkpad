@@ -1,6 +1,9 @@
+import { isValidItem } from '../items/validate';
 import { ulid } from '../model/ulid';
 import type { Command, ID, Stroke, ViewState } from '../model/types';
+import { isItem, type Element, type Item } from '../items/types';
 import type { InkpadDB, Notebook, Page } from './db';
+import { normalizePaper, type PaperSpec } from '../canvas/paper';
 
 export type SaveStatus = 'saving' | 'saved' | 'error';
 export type PersistedHistory = { entries: Command[]; cursor: number };
@@ -10,7 +13,7 @@ interface Op {
   cmd: Command;
   history: PersistedHistory;
   /** Resulting strokes for transform and style commands. */
-  puts: Stroke[];
+  puts: Element[];
   done: boolean;
 }
 
@@ -82,7 +85,7 @@ export class PageRepo {
       title: 'My notes',
       cover: { color: 'ink' },
       mode: 'infinite',
-      paper: { template: 'blank', color: 'theme' },
+      paper: { template: 'dotted', color: 'theme' },
       tags: [],
       favorite: false,
       pinned: false,
@@ -105,6 +108,13 @@ export class PageRepo {
     return strokes.sort((a, b) => a.z - b.z);
   }
 
+  async loadItems(pageId: ID): Promise<Item[]> {
+    const all: unknown[] = await this.conn.getAllFromIndex('items', 'pageId', pageId);
+    const items = all.filter(isValidItem);
+    if (items.length < all.length) console.warn(`Skipped ${all.length - items.length} damaged item(s)`);
+    return items;
+  }
+
   async loadHistory(pageId: ID): Promise<PersistedHistory> {
     const rec = await this.conn.get('undo', pageId);
     return rec ? { entries: rec.entries, cursor: rec.cursor } : { entries: [], cursor: 0 };
@@ -115,7 +125,7 @@ export class PageRepo {
    * passes the resulting strokes (puts): writing them is idempotent, so a replay can't apply a move
    * twice.
    */
-  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Stroke[] = []): void {
+  apply(pageId: ID, cmd: Command, history: PersistedHistory, puts: Element[] = []): void {
     const op: Op = { seq: ++this.seq, pageId, cmd, history, puts, done: false };
     this.unconfirmed.push(op);
     this.onStatus(this.recovering ? 'error' : 'saving');
@@ -143,14 +153,15 @@ export class PageRepo {
   }
 
   private startTransaction({ pageId, cmd, history, puts }: Op): Promise<void> {
-    const tx = this.conn.transaction(['strokes', 'undo', 'pages'], 'readwrite');
+    const tx = this.conn.transaction(['strokes', 'items', 'undo', 'pages'], 'readwrite');
     const strokes = tx.objectStore('strokes');
+    const items = tx.objectStore('items');
     const toDelete = cmd.type === 'remove' ? cmd.strokes : cmd.type === 'replace' ? cmd.removed : [];
     const toPut = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : puts;
     // request failures surface through tx.done; swallow them per request to avoid unhandled rejections
     const quiet = (p: Promise<unknown>) => void p.catch(() => {});
-    for (const s of toDelete) quiet(strokes.delete(s.id));
-    for (const s of toPut) quiet(strokes.put(s));
+    for (const e of toDelete) quiet(isItem(e) ? items.delete(e.id) : strokes.delete(e.id));
+    for (const e of toPut) quiet(isItem(e) ? items.put(e) : strokes.put(e));
     quiet(tx.objectStore('undo').put({ pageId, entries: history.entries, cursor: history.cursor }));
     const pages = tx.objectStore('pages');
     quiet(
@@ -244,7 +255,7 @@ export class PageRepo {
     const pages = tx.objectStore('pages');
     const now = Date.now();
     const nb = await notebooks.get(notebookId);
-    const paper = { template: 'blank' as const, color: 'theme' as const };
+    const paper: PaperSpec = { template: 'dotted', color: 'theme' };
     if (!nb) {
       await notebooks.put({
         id: notebookId,
@@ -276,6 +287,29 @@ export class PageRepo {
       await this.db.put('settings', { key: VIEW_KEY, value: v });
     } catch {
       /* the next save or a reconnect will write it */
+    }
+  }
+
+  /** The page's paper. Anything missing or unknown (and v0.1's 'blank') reads as dotted. */
+  async loadPaper(pageId: ID): Promise<PaperSpec> {
+    if (!this.db) return normalizePaper(null);
+    try {
+      return normalizePaper((await this.db.get('pages', pageId))?.paper);
+    } catch {
+      return normalizePaper(null);
+    }
+  }
+
+  /** Save the page's paper at once. Best effort: the page itself is never at risk. */
+  async setPaper(pageId: ID, paper: PaperSpec): Promise<void> {
+    if (!this.db) return;
+    try {
+      const tx = this.db.transaction('pages', 'readwrite');
+      const page = await tx.store.get(pageId);
+      if (page) await tx.store.put({ ...page, paper, updatedAt: Date.now() });
+      await tx.done;
+    } catch {
+      /* choosing again writes it again */
     }
   }
 
