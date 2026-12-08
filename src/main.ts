@@ -5,6 +5,7 @@ import { signal } from './app/signal';
 import { parseRoute } from './app/route';
 import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
+import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
 import { openWithTimeout } from './storage/open';
@@ -51,6 +52,13 @@ async function boot(): Promise<void> {
     { drawWithFinger: () => false, saveStatus },
   );
   mountToolbar(app, editor, saveStatus);
+  let debug = false;
+  try {
+    debug = debugEnabled(location.search, localStorage);
+  } catch {
+    /* storage blocked: no debug log */
+  }
+  if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }
 
