@@ -15,7 +15,8 @@ export function shapeOutline(d: ShapeData, w: number, h: number): { pts: number[
     case 'double-arrow':
       return { pts: d.points?.length === 4 ? d.points : [0, 0, w, h], closed: false };
     case 'triangle':
-      return { pts: [w / 2, 0, w, h, 0, h], closed: true };
+      // a drawn triangle keeps its own corners; one from the menu points up
+      return { pts: d.points?.length === 6 ? d.points : [w / 2, 0, w, h, 0, h], closed: true };
     case 'diamond':
       return { pts: [w / 2, 0, w, h / 2, w / 2, h, 0, h / 2], closed: true };
     case 'polygon': {

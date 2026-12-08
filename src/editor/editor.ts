@@ -16,7 +16,8 @@ import {
 } from '../ink/outline';
 import { capturePressure } from '../ink/pens';
 import { paintElements, paintItem } from '../ink/paint';
-import { placedShape } from '../items/shapes';
+import { placedShape, recognizedItem } from '../items/shapes';
+import { recognize } from '../ink/recognize';
 import { isItem, type Element, type Item, type ShapeItem } from '../items/types';
 import { itemBBox } from '../items/geometry';
 import { HoldDetector } from '../input/hold';
@@ -65,6 +66,8 @@ const VIEW_SAVE_MS = 2000;
 const PLACE_TAP_PX = 8;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
+/** A pen resting this long after drawing snaps the drawing to a clean shape (SPEC §5). */
+const SNAP_HOLD_MS = 500;
 /** A highlighter line must reach this far (screen px) before a hold straightens it. */
 const STRAIGHTEN_MIN_PX = 12;
 /** Laser: our own warm red, a constant 5 px on screen at any zoom. */
@@ -78,9 +81,11 @@ interface LiveStroke {
   size: number;
   color: string;
   opacity: number;
-  /** Highlighter only: detects the hold, and true once the line has been straightened. */
+  /** Detects a resting tip: the highlighter straightens, a pen snaps to a shape. */
   hold: HoldDetector | null;
   straight: boolean;
+  /** A pen stroke recognised as a shape: lifting places this item instead of the ink. */
+  snap: ShapeItem | null;
   points: number[]; // page units: x, y, p, t
   t0: number;
   /** Screen-space velocity of the last segment, px/ms, for the one-frame prediction. */
@@ -294,8 +299,12 @@ export class Editor {
       size: ink.size,
       color: ink.color,
       opacity: ink.opacity,
-      hold: highlighter ? new HoldDetector({ holdMs: STRAIGHTEN_HOLD_MS, anywhere: true }) : null,
+      hold:
+        tool === 'laser'
+          ? null
+          : new HoldDetector({ holdMs: highlighter ? STRAIGHTEN_HOLD_MS : SNAP_HOLD_MS, anywhere: true }),
       straight: false,
+      snap: null,
       points: [],
       t0: s.t,
       vx: 0,
@@ -317,7 +326,7 @@ export class Editor {
     if (this.selDrag) return this.selDragMove(samples.at(-1)!);
     if (this.lasso) return this.lassoMove(samples);
     const live = this.live;
-    if (!live) return;
+    if (!live || live.snap) return; // a snapped shape stays as recognised until the lift
     for (const s of samples) {
       this.pushSample(s);
       live.hold?.move(s);
@@ -337,10 +346,17 @@ export class Editor {
       this.straightenTimer = null;
       const live = this.live;
       if (!live || live.hold !== hold) return;
-      // resting before the line is drawn is not a hold to straighten (the next move re-arms)
+      // resting before the line is drawn is not a hold (the next move re-arms)
       if (!drawnFar(live.points, STRAIGHTEN_MIN_PX / this.view.zoom) || !hold.fire()) return;
-      live.straight = true;
-      live.points = straightLine(live.points);
+      if (live.tool === 'highlighter') {
+        live.straight = true;
+        live.points = straightLine(live.points);
+      } else {
+        // a pen: a recognised shape replaces the ink; anything else stays as drawn
+        const shape = recognize(live.points);
+        if (!shape) return;
+        live.snap = recognizedItem(shape, { color: live.color, width: live.size, fill: 'none' }, this.pageId);
+      }
       this.liveDirty = true;
       this.schedule();
     }, hold.remaining());
@@ -365,6 +381,11 @@ export class Editor {
       this.laser.add(live.points, performance.now());
       this.liveDirty = true;
       this.schedule();
+      return;
+    }
+    if (live.snap) {
+      this.commit({ type: 'add', strokes: [{ ...live.snap, z: ++this.maxZ }] });
+      this.clearLive();
       return;
     }
     const points = new Float32Array(live.points);
@@ -1081,6 +1102,11 @@ export class Editor {
   private drawLiveStroke(l: LiveStroke): void {
     if (l.points.length === 0) return;
     const { liveCtx, dpr } = this.layers;
+    if (l.snap) {
+      const z = this.view.zoom * dpr;
+      liveCtx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
+      return paintItem(liveCtx, l.snap, this.dark);
+    }
     const pts = l.points.slice();
     // one frame (~16 ms) of linear prediction, replaced by real samples on the next event
     const n = pts.length;

@@ -130,3 +130,59 @@ test('an item added, moved, recoloured and deleted replays the same after a relo
   await hook(page, (h) => h.undo()); // gone
   expect(await hook(page, (h) => h.items())).toHaveLength(0);
 });
+
+/** A pen stroke through the points that rests at the last one for restMs before lifting. */
+async function drawAndRest(page: Page, points: { x: number; y: number }[], restMs: number) {
+  await page.evaluate(
+    async ({ points, restMs }) => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const r = el.getBoundingClientRect();
+      const fire = (type: string, pt: { x: number; y: number }, buttons: number) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerType: 'pen',
+            pointerId: 2,
+            isPrimary: true,
+            clientX: r.left + pt.x,
+            clientY: r.top + pt.y,
+            pressure: 0.5,
+            buttons,
+          }),
+        );
+      fire('pointerdown', points[0]!, 1);
+      for (const pt of points.slice(1)) fire('pointermove', pt, 1);
+      await new Promise((done) => setTimeout(done, restMs));
+      fire('pointerup', points.at(-1)!, 0);
+    },
+    { points, restMs },
+  );
+}
+
+/** A slightly wobbly hand-drawn circle that closes on itself. */
+const roughCircle = (cx: number, cy: number, r: number) =>
+  Array.from({ length: 61 }, (_, i) => {
+    const a = (i / 60) * Math.PI * 2;
+    const wobble = 1 + 0.03 * Math.sin(a * 5);
+    return { x: cx + Math.cos(a) * r * wobble, y: cy + Math.sin(a) * r * wobble };
+  });
+
+test('a rough circle held still for a moment becomes a clean ellipse, not ink', async ({ page }) => {
+  await open(page);
+  await drawAndRest(page, roughCircle(300, 350, 80), 600);
+  const items = await hook(page, (h) => h.items());
+  expect(items).toHaveLength(1);
+  expect((items[0] as unknown as { data: { shape: string } }).data.shape).toBe('ellipse');
+  expect(items[0]!.w).toBeCloseTo(160, -1);
+  expect(await hook(page, (h) => h.strokeCount())).toBe(0);
+  await hook(page, (h) => h.undo());
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+});
+
+test('the same circle lifted at once stays ink', async ({ page }) => {
+  await open(page);
+  await drawAndRest(page, roughCircle(300, 350, 80), 0);
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+  expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+});

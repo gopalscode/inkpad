@@ -1,4 +1,5 @@
-import { applyPoint, IDENTITY, translate, type Matrix } from '../model/matrix';
+import { applyPoint, compose, IDENTITY, rotateAbout, translate, type Matrix } from '../model/matrix';
+import type { Recognized } from '../ink/recognize';
 import type { ID } from '../model/types';
 import { ulid } from '../model/ulid';
 import { itemBBox, shapeOutline } from './geometry';
@@ -119,6 +120,31 @@ export function placedShape(
     w: Math.max(1, Math.abs(x1 - x0)),
     h: Math.max(1, Math.abs(y1 - y0)),
     transform: translate(left, top),
+    bbox: [0, 0, 0, 0],
+    z: 0,
+    createdAt: Date.now(),
+    data,
+  };
+  item.bbox = itemBBox(item);
+  return item;
+}
+
+/** A recognised drawing as a shape item: its box laid out, then turned about the box centre. */
+export function recognizedItem(
+  r: Recognized,
+  style: Pick<ShapeData, 'color' | 'width' | 'fill'>,
+  pageId: ID,
+): ShapeItem {
+  const [x0, y0, x1, y1] = r.box;
+  const data: ShapeData = { shape: r.kind, ...style };
+  if (r.points) data.points = r.points;
+  const item: ShapeItem = {
+    id: ulid(),
+    pageId,
+    kind: 'shape',
+    w: Math.max(1, x1 - x0),
+    h: Math.max(1, y1 - y0),
+    transform: compose(rotateAbout(r.rotation, (x0 + x1) / 2, (y0 + y1) / 2), translate(x0, y0)),
     bbox: [0, 0, 0, 0],
     z: 0,
     createdAt: Date.now(),
