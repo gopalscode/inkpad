@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { History, invert } from '../../src/model/history';
-import { strokeBBox, type Stroke } from '../../src/model/types';
+import { strokeBBox, type Command, type Stroke } from '../../src/model/types';
 
 function stroke(id: string, nPoints = 4): Stroke {
   const points = new Float32Array(nPoints * 4);
@@ -79,7 +79,7 @@ describe('invert', () => {
       { type: 'add', strokes: [a] },
       { type: 'remove', strokes: [a] },
       { type: 'replace', removed: [a], added: [b] },
-    ] as const) {
+    ] as Command[]) {
       expect(invert(invert(c))).toEqual(c);
     }
     expect(invert({ type: 'replace', removed: [a], added: [b] })).toEqual({
