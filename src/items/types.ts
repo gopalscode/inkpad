@@ -31,6 +31,8 @@ export interface TextData {
   bold: boolean;
   italic: boolean;
   code: boolean;
+  /** Labels (diagram indices, flowchart text) are centred; typed notes start at the left. */
+  align?: 'left' | 'center';
 }
 
 export interface TableData {

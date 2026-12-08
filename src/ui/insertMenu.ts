@@ -5,7 +5,8 @@ import type { Fill, ShapeKind } from '../items/types';
 import { el, segmented } from './controls';
 import { closePopover } from './popover';
 import { MAX_COLS, MAX_ROWS } from '../items/table';
-import { createElement, Ruler, Table2, Type, type IconNode } from 'lucide';
+import { createElement, Network, Ruler, Table2, Type, type IconNode } from 'lucide';
+import { stampPicker } from './stampPicker';
 
 const icon = (node: IconNode) =>
   createElement(node, { width: 18, height: 18, 'stroke-width': 1.5, 'aria-hidden': 'true' });
@@ -114,6 +115,12 @@ export function insertOptions(editor: Editor): HTMLElement {
     editor.toggleRuler();
   });
 
+  const diagramsBtn = el('button', 'insert-row', 'Diagrams');
+  diagramsBtn.type = 'button';
+  diagramsBtn.prepend(icon(Network));
+  // the picker takes the menu's place in the same popover
+  diagramsBtn.addEventListener('click', () => root.replaceChildren(stampPicker(editor)));
+
   const label = el('span', 'opt-label', 'Shapes');
   const grid = el('div', 'shape-choices');
   grid.setAttribute('role', 'group');
@@ -142,6 +149,6 @@ export function insertOptions(editor: Editor): HTMLElement {
     tools.shape.peek().fill,
     (f) => (tools.shape.value = { ...tools.shape.peek(), fill: f }),
   );
-  root.append(textBtn, tableRow, rulerBtn, label, grid, el('span', 'opt-label', 'Fill'), fill);
+  root.append(textBtn, tableRow, diagramsBtn, rulerBtn, label, grid, el('span', 'opt-label', 'Fill'), fill);
   return root;
 }

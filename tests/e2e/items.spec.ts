@@ -395,3 +395,51 @@ test('two fingers on the ruler turn it instead of the page', async ({ page }) =>
   expect((turned.angle * 180) / Math.PI).toBeCloseTo(30, 0);
   expect(await hook(page, (h) => h.view())).toEqual(view0);
 });
+
+test('Diagrams, Array of 5: one tap places 5 cells and 5 indices as one group, one undo takes it away', async ({
+  page,
+}) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Diagrams' }).click();
+  await page.getByRole('button', { name: 'Array', exact: true }).click();
+  await page.getByRole('button', { name: 'Fewer: Length' }).click(); // 6 → 5
+  await page.getByRole('button', { name: 'Place array' }).click();
+  await fingerTap(page, 400, 300);
+  const items = (await hook(page, (h) => h.items())) as unknown as { kind: string; group?: string }[];
+  expect(items.filter((i) => i.kind === 'shape')).toHaveLength(5);
+  expect(items.filter((i) => i.kind === 'text')).toHaveLength(5);
+  expect(new Set(items.map((i) => i.group)).size).toBe(1);
+  expect(await hook(page, (h) => h.selectionCount())).toBe(10);
+  await hook(page, (h) => h.undo());
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+});
+
+test('lassoing one cell of a diagram selects all of it', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Diagrams' }).click();
+  await page.getByRole('button', { name: 'Stack', exact: true }).click();
+  await page.getByRole('button', { name: 'Place stack' }).click();
+  await fingerTap(page, 400, 300);
+  const all = (await hook(page, (h) => h.items())).length;
+  await page.keyboard.press('l'); // lasso, which also clears the selection on the next press
+  await drawPen(page, [{ x: 20, y: 20 }]); // tap away to clear
+  // a stack of 4 centred at (400, 300) is 160 × 144: its top slot spans x 384..480, y 228..264
+  await drawPen(page, box(378, 220, 488, 270));
+  expect(await hook(page, (h) => h.selectionCount())).toBe(all);
+});
+
+test('the shape fill and recent diagrams are remembered across a reload', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('radio', { name: 'Tint' }).click();
+  await page.getByRole('button', { name: 'Diagrams' }).click();
+  await page.getByRole('button', { name: 'Venn, two sets' }).click();
+  await page.waitForTimeout(400); // tool settings save after they settle
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await expect(page.getByRole('radio', { name: 'Tint' })).toHaveAttribute('aria-checked', 'true');
+  await page.getByRole('button', { name: 'Diagrams' }).click();
+  await expect(page.locator('.stamp-picker .opt-label').first()).toHaveText('Recent');
+});

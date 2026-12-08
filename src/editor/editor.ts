@@ -17,6 +17,7 @@ import {
 import { capturePressure } from '../ink/pens';
 import { paintElements, paintItem } from '../ink/paint';
 import { placedShape, recognizedItem } from '../items/shapes';
+import { placeStamp, type StampDef } from '../stamps/build';
 import { DEFAULT_TEXT_W, LINE_HEIGHT, TEXT_PAD, textBoxHeight } from '../items/text';
 import {
   addCol,
@@ -86,7 +87,7 @@ export interface ClientHoldSession {
 }
 
 /** What the Insert menu can arm the next press to place. */
-export type PlaceKind = 'shape' | 'text' | 'table';
+export type PlaceKind = 'shape' | 'text' | 'table' | 'stamp';
 
 /** A text box, or one cell of a table, to type into. */
 export type EditTarget =
@@ -116,6 +117,8 @@ const TEXT_SIZE = 18;
 const TABLE_TEXT_SIZE = 16;
 /** How near a table's column border (screen px) a press grabs it. */
 const COL_GRAB_PX = 8;
+/** How many recently placed diagrams the picker keeps on top. */
+const STAMP_RECENTS = 8;
 /** A pen press this near a ruler edge (screen px) follows it; two fingers this near grab it. */
 const RULER_GRAB_PX = 16;
 /** Ticks every this many page units, a longer one every fifth. */
@@ -200,6 +203,8 @@ export class Editor {
   /** The ruler's turn before settling on 0°/45°/90°, so a snap never sticks. */
   private rulerAngle = 0;
   private rulerTurning: ReturnType<typeof setTimeout> | null = null;
+  /** The diagram the next press places, with its settings. */
+  private stamp: { def: StampDef; params: Record<string, number> } | null = null;
   /** Rows and columns for the next table placed. */
   private tableShape = { rows: 3, cols: 3 };
   /** A table column border being dragged: the table, the column, and the page x it started at. */
@@ -247,6 +252,10 @@ export class Editor {
     host.appendChild(this.stage);
     this.layers = createLayers(this.stage);
     this.makeTiles();
+    // Text painted before a web font arrives uses the fallback's glyphs, and a box that crosses a
+    // tile seam then shows two fonts side by side: repaint everything once fonts are in.
+    document.fonts?.addEventListener('loadingdone', this.onFontsLoaded);
+    void document.fonts?.ready.then(this.onFontsLoaded);
     this.unsuppress = suppressSystemGestures(this.stage);
     // switching tools drops the selection, as in Notes
     let firstRun = true;
@@ -291,7 +300,14 @@ export class Editor {
     if (location.search.includes('e2e=1')) this.exposeTestHook();
   }
 
+  private onFontsLoaded = (): void => {
+    this.tiles.invalidateAll();
+    this.inkDirty = true;
+    this.schedule();
+  };
+
   destroy(): void {
+    document.fonts?.removeEventListener('loadingdone', this.onFontsLoaded);
     cancelAnimationFrame(this.raf);
     clearInterval(this.viewTimer);
     this.resizeObserver.disconnect();
@@ -593,12 +609,31 @@ export class Editor {
     this.setSelection([item.id]);
   }
 
+  /** Arm the next press (pen) or tap (finger) to place a diagram, centred where it lands. */
+  beginStamp(def: StampDef, params: Record<string, number>): void {
+    this.clearSelection();
+    this.stamp = { def, params };
+    const recents = this.tools.stampRecents.peek().filter((id) => id !== def.id);
+    this.tools.stampRecents.value = [def.id, ...recents].slice(0, STAMP_RECENTS);
+    this.placing.value = 'stamp';
+  }
+
   /** Place what is armed at a page point: a shape at its default size, a text box, or a table. */
   private placeAt(x: number, y: number): void {
     const kind = this.placing.peek();
     this.placing.value = null;
     this.liveDirty = true;
     this.schedule();
+    if (kind === 'stamp' && this.stamp) {
+      const { def, params } = this.stamp;
+      const color = this.tools.ink[this.lastInkTool()].peek().color;
+      const items = placeStamp(def, params, x, y, { color, width: 2 }, this.pageId).map((it) => ({
+        ...it,
+        z: ++this.maxZ,
+      }));
+      this.commit({ type: 'add', strokes: items });
+      return this.setSelection(items.map((it) => it.id));
+    }
     if (kind === 'shape') {
       this.placeDrag = { x0: x, y0: y, x1: x, y1: y };
       const item = { ...this.placedNow(), z: ++this.maxZ };
@@ -956,8 +991,21 @@ export class Editor {
       const s = this.elements.get(id);
       if (s) near.push(s);
     }
-    const ids = selectByLasso(near, polygon);
+    const ids = this.withGroups(selectByLasso(near, polygon));
     if (ids.length) this.setSelection(ids);
+  }
+
+  /** The ids plus every item grouped with any of them (a diagram selects whole). */
+  private withGroups(ids: ID[]): ID[] {
+    const groups = new Set<ID>();
+    for (const id of ids) {
+      const e = this.elements.get(id);
+      if (e && isItem(e) && e.group) groups.add(e.group);
+    }
+    if (!groups.size) return ids;
+    const out = new Set(ids);
+    for (const e of this.elements.values()) if (isItem(e) && e.group && groups.has(e.group)) out.add(e.id);
+    return [...out];
   }
 
   private selected(): Element[] {

@@ -88,6 +88,9 @@ export function paintText(ctx: Ctx, item: TextItem, dark: boolean): void {
   ctx.textBaseline = 'middle';
   const lh = d.size * LINE_HEIGHT;
   const lines = layoutText(d.text, item.w - TEXT_PAD * 2, (s) => ctx.measureText(s).width);
-  lines.forEach((l, i) => ctx.fillText(l, TEXT_PAD, TEXT_PAD + lh * (i + 0.5)));
+  const centred = d.align === 'center';
+  ctx.textAlign = centred ? 'center' : 'left';
+  const x = centred ? item.w / 2 : TEXT_PAD;
+  lines.forEach((l, i) => ctx.fillText(l, x, TEXT_PAD + lh * (i + 0.5)));
   ctx.restore();
 }

@@ -65,7 +65,16 @@ async function boot(): Promise<void> {
   let toolsTimer: ReturnType<typeof setTimeout> | undefined;
   effect(() => {
     // read every setting so any change re-runs this, then save once things settle
-    for (const s of [tools.tool, tools.eraser, tools.lasso, tools.laser, tools.recents, tools.favourites])
+    for (const s of [
+      tools.tool,
+      tools.eraser,
+      tools.lasso,
+      tools.laser,
+      tools.shape,
+      tools.stampRecents,
+      tools.recents,
+      tools.favourites,
+    ])
       void s.value;
     for (const t of INK_TOOLS) void tools.ink[t].value;
     clearTimeout(toolsTimer);

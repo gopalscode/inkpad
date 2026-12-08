@@ -95,6 +95,7 @@ export function mountTextEditor(editor: Editor): () => void {
     s.width = `${w}px`;
     s.height = `${h}px`;
     s.color = displayColor(it.data.color, dark.matches);
+    s.textAlign = it.kind === 'text' && it.data.align === 'center' ? 'center' : 'left';
     s.transform = `matrix(${a}, ${b}, ${c}, ${d}, ${e}, ${f}) translate(${x}px, ${y}px)`;
   }
 
