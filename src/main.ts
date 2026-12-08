@@ -15,6 +15,13 @@ import type { Stroke } from './model/types';
 async function boot(): Promise<void> {
   const app = document.getElementById('app')!;
   const route = parseRoute(location.search);
+  // read before the editor rewrites the URL to ?n=&p=
+  let debug = false;
+  try {
+    debug = debugEnabled(location.search, localStorage);
+  } catch {
+    /* storage blocked: no debug log */
+  }
   const db = await openWithTimeout(() => openInkpadDB());
   // No storage (private mode, blocked upgrade, quota): still let people write, marked "Not saved",
   // and keep trying to reconnect. Once it opens, the page is created and queued strokes replay.
@@ -52,12 +59,6 @@ async function boot(): Promise<void> {
     { drawWithFinger: () => false, saveStatus },
   );
   mountToolbar(app, editor, saveStatus);
-  let debug = false;
-  try {
-    debug = debugEnabled(location.search, localStorage);
-  } catch {
-    /* storage blocked: no debug log */
-  }
   if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }
