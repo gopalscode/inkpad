@@ -1,0 +1,431 @@
+import { signal, type Signal } from '../app/signal';
+import { formatRoute } from '../app/route';
+import { SpatialGrid } from '../canvas/grid';
+import { createLayers, type Layers } from '../canvas/layers';
+import { TileCache } from '../canvas/tiles';
+import { panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
+import { cachedOutline, dropOutline, outlinePath, outlineToPath, strokeOutline } from '../ink/outline';
+import { capturePressure, PEN_PRESETS } from '../ink/pens';
+import type { GestureEvent } from '../input/gestures';
+import { PointerRouter, type Sample } from '../input/router';
+import { History } from '../model/history';
+import { strokeBBox, type BBox, type Command, type ID, type PenKind, type Stroke } from '../model/types';
+import { ulid } from '../model/ulid';
+import type { PageRepo, SaveStatus } from '../storage/repo';
+
+export interface EditorInit {
+  notebookId: ID;
+  pageId: ID;
+  view: View;
+  pen: PenKind;
+  strokes: Stroke[];
+  history: { entries: Command[]; cursor: number };
+}
+
+const TILE_BUDGET_BYTES = 256 * 1024 * 1024;
+const VIEW_SAVE_MS = 2000;
+
+interface LiveStroke {
+  pen: PenKind;
+  size: number;
+  color: string;
+  points: number[]; // page units: x, y, p, t
+  t0: number;
+  /** Screen-space velocity of the last segment, px/ms, for the one-frame prediction. */
+  vx: number;
+  vy: number;
+  lastT: number;
+}
+
+export class Editor {
+  readonly pen = signal<PenKind>('ballpoint');
+  readonly size = signal<number>(PEN_PRESETS.ballpoint.sizes[1]);
+  readonly canUndo = signal(false);
+  readonly canRedo = signal(false);
+  readonly zoom = signal(1);
+  /** Per-pen size memory (brief §2.7). */
+  private sizes: Record<PenKind, number> = {
+    ballpoint: PEN_PRESETS.ballpoint.sizes[1],
+    fountain: PEN_PRESETS.fountain.sizes[2],
+    brush: PEN_PRESETS.brush.sizes[2],
+    mono: PEN_PRESETS.mono.sizes[1],
+  };
+
+  private layers: Layers;
+  private stage: HTMLElement;
+  private router: PointerRouter;
+  private strokes = new Map<ID, Stroke>();
+  private grid = new SpatialGrid(256);
+  private tiles!: TileCache;
+  private history: History;
+  private view: View;
+  private maxZ = 0;
+  private live: LiveStroke | null = null;
+  private inkDirty = true;
+  private liveDirty = false;
+  private raf = 0;
+  private viewDirty = false;
+  private viewTimer: ReturnType<typeof setInterval>;
+  private resizeObserver: ResizeObserver;
+  private readonly notebookId: ID;
+  private readonly pageId: ID;
+
+  constructor(
+    host: HTMLElement,
+    private repo: PageRepo,
+    init: EditorInit,
+    private opts: { drawWithFinger: () => boolean; saveStatus: Signal<SaveStatus> },
+  ) {
+    this.notebookId = init.notebookId;
+    this.pageId = init.pageId;
+    this.view = { ...init.view };
+    this.zoom.value = this.view.zoom;
+    this.history = new History(init.history.entries, init.history.cursor);
+    for (const s of init.strokes) this.addToMemory(s);
+    this.syncUndoState();
+
+    this.stage = document.createElement('div');
+    this.stage.className = 'stage';
+    this.stage.setAttribute('aria-label', 'Drawing canvas');
+    host.appendChild(this.stage);
+    this.layers = createLayers(this.stage);
+    this.makeTiles();
+
+    this.router = new PointerRouter(
+      this.layers.live,
+      {
+        strokeStart: (s) => this.strokeStart(s),
+        strokeMove: (ss) => this.strokeMove(ss),
+        strokeEnd: () => this.strokeEnd(),
+        strokeCancel: () => this.strokeCancel(),
+        gesture: (g) => this.onGesture(g),
+      },
+      this.opts,
+    );
+
+    this.setPen(init.pen);
+    this.resizeObserver = new ResizeObserver(() => {
+      const dprBefore = this.layers.dpr;
+      if (this.layers.resize()) {
+        if (this.layers.dpr !== dprBefore) this.makeTiles();
+        this.inkDirty = true;
+        this.liveDirty = true;
+        this.schedule();
+      }
+    });
+    this.resizeObserver.observe(this.stage);
+
+    this.viewTimer = setInterval(() => this.saveViewIfDirty(), VIEW_SAVE_MS);
+    document.addEventListener('visibilitychange', this.onHide);
+    window.addEventListener('pagehide', this.onHide);
+    history.replaceState(null, '', formatRoute(this.notebookId, this.pageId, location.search));
+    this.schedule();
+    if (location.search.includes('e2e=1')) this.exposeTestHook();
+  }
+
+  destroy(): void {
+    cancelAnimationFrame(this.raf);
+    clearInterval(this.viewTimer);
+    this.resizeObserver.disconnect();
+    this.router.destroy();
+    document.removeEventListener('visibilitychange', this.onHide);
+    window.removeEventListener('pagehide', this.onHide);
+    this.stage.remove();
+  }
+
+  // ---- tools -------------------------------------------------------------
+
+  setPen(p: PenKind): void {
+    this.pen.value = p;
+    this.size.value = this.sizes[p];
+    this.viewDirty = true;
+  }
+
+  setSize(s: number): void {
+    this.sizes[this.pen.value] = s;
+    this.size.value = s;
+  }
+
+  undo(): void {
+    const cmd = this.history.undo();
+    if (cmd) this.applyCommand(cmd);
+  }
+
+  redo(): void {
+    const cmd = this.history.redo();
+    if (cmd) this.applyCommand(cmd);
+  }
+
+  // ---- strokes -----------------------------------------------------------
+
+  private inkColor(): string {
+    return getComputedStyle(document.documentElement).getPropertyValue('--ink-default').trim() || '#1a1c1f';
+  }
+
+  private pushSample(s: Sample): void {
+    const live = this.live!;
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    const p = capturePressure(live.pen, s.p, s.alt);
+    const n = live.points.length;
+    if (n >= 4) {
+      const dt = s.t - live.lastT;
+      if (dt > 0) {
+        const z = this.view.zoom;
+        live.vx = ((x - live.points[n - 4]!) * z) / dt;
+        live.vy = ((y - live.points[n - 3]!) * z) / dt;
+      }
+      // drop exact duplicates (coalesced events can repeat the last point)
+      if (x === live.points[n - 4] && y === live.points[n - 3]) return;
+    }
+    live.lastT = s.t;
+    live.points.push(x, y, p, s.t - live.t0);
+  }
+
+  private strokeStart(s: Sample): void {
+    this.live = {
+      pen: this.pen.value,
+      size: this.size.value,
+      color: this.inkColor(),
+      points: [],
+      t0: s.t,
+      vx: 0,
+      vy: 0,
+      lastT: s.t,
+    };
+    this.pushSample(s);
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private strokeMove(samples: Sample[]): void {
+    if (!this.live) return;
+    for (const s of samples) this.pushSample(s);
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private strokeEnd(): void {
+    const live = this.live;
+    this.live = null;
+    if (!live || live.points.length === 0) return this.clearLive();
+    const points = new Float32Array(live.points);
+    const stroke: Stroke = {
+      id: ulid(),
+      pageId: this.pageId,
+      tool: 'pen',
+      pen: live.pen,
+      color: live.color,
+      size: live.size,
+      opacity: 1,
+      points,
+      bbox: strokeBBox(points, live.size * 1.5),
+      z: ++this.maxZ,
+      createdAt: Date.now(),
+    };
+    const cmd: Command = { type: 'add', strokes: [stroke] };
+    this.history.push(cmd);
+    // durability first: the transaction is opened before anything else happens
+    this.repo.apply(this.pageId, cmd, this.history.persistable());
+    this.addToMemory(stroke);
+    this.syncUndoState();
+    // handoff: paint into the clean tiles and present them, then clear live, in this same frame
+    this.tiles.drawStrokeNow(stroke);
+    this.renderInk();
+    this.clearLive();
+  }
+
+  private strokeCancel(): void {
+    this.live = null;
+    this.clearLive();
+  }
+
+  private addToMemory(s: Stroke): void {
+    this.strokes.set(s.id, s);
+    this.grid.insert(s.id, s.bbox);
+    if (s.z > this.maxZ) this.maxZ = s.z;
+  }
+
+  private removeFromMemory(s: Stroke): void {
+    this.strokes.delete(s.id);
+    this.grid.remove(s.id);
+    dropOutline(s.id);
+  }
+
+  private applyCommand(cmd: Command): void {
+    const removed = cmd.type === 'add' ? [] : cmd.type === 'remove' ? cmd.strokes : cmd.removed;
+    const added = cmd.type === 'add' ? cmd.strokes : cmd.type === 'replace' ? cmd.added : [];
+    this.repo.apply(this.pageId, cmd, this.history.persistable());
+    for (const s of removed) {
+      this.removeFromMemory(s);
+      this.tiles.invalidate(s.bbox);
+    }
+    for (const s of added) {
+      this.addToMemory(s);
+      this.tiles.invalidate(s.bbox);
+    }
+    this.syncUndoState();
+    this.inkDirty = true;
+    this.schedule();
+  }
+
+  private syncUndoState(): void {
+    this.canUndo.value = this.history.canUndo;
+    this.canRedo.value = this.history.canRedo;
+  }
+
+  // ---- gestures and view -------------------------------------------------
+
+  private onGesture(g: GestureEvent): void {
+    switch (g.type) {
+      case 'undo':
+        return this.undo();
+      case 'redo':
+        return this.redo();
+      case 'fit':
+        return this.fit();
+      case 'pan':
+        return this.setView(panBy(this.view, g.dx, g.dy));
+      case 'pinch': {
+        const r = this.layers.live.getBoundingClientRect();
+        return this.setView(zoomAt(this.view, g.cx - r.left, g.cy - r.top, g.factor));
+      }
+    }
+  }
+
+  /** Fit all ink on screen (or reset to 100% at the origin on an empty page). */
+  fit(): void {
+    const { w, h } = this.layers.size;
+    if (this.strokes.size === 0 || !w || !h) return this.setView({ x: 0, y: 0, zoom: 1 });
+    const b: BBox = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const s of this.strokes.values()) {
+      b[0] = Math.min(b[0], s.bbox[0]);
+      b[1] = Math.min(b[1], s.bbox[1]);
+      b[2] = Math.max(b[2], s.bbox[2]);
+      b[3] = Math.max(b[3], s.bbox[3]);
+    }
+    const pad = 48;
+    const zoom = Math.min(
+      Math.max(Math.min((w - pad * 2) / (b[2] - b[0]), (h - pad * 2) / (b[3] - b[1])), 0.1),
+      4,
+    );
+    const cx = (b[0] + b[2]) / 2;
+    const cy = (b[1] + b[3]) / 2;
+    this.setView({ x: cx - w / 2 / zoom, y: cy - h / 2 / zoom, zoom });
+  }
+
+  private setView(v: View): void {
+    this.view = v;
+    this.zoom.value = v.zoom;
+    this.viewDirty = true;
+    this.inkDirty = true;
+    if (this.live) this.liveDirty = true;
+    this.schedule();
+  }
+
+  private saveViewIfDirty(): void {
+    if (!this.viewDirty) return;
+    this.viewDirty = false;
+    void this.repo.saveView({
+      notebookId: this.notebookId,
+      pageId: this.pageId,
+      x: this.view.x,
+      y: this.view.y,
+      zoom: this.view.zoom,
+      pen: this.pen.value,
+    });
+  }
+
+  private onHide = (e: Event): void => {
+    if (e.type === 'pagehide' || document.visibilityState === 'hidden') {
+      this.viewDirty = true;
+      this.saveViewIfDirty();
+      void this.repo.flush();
+    }
+  };
+
+  // ---- rendering ---------------------------------------------------------
+
+  private makeTiles(): void {
+    this.tiles = new TileCache({
+      budgetBytes: TILE_BUDGET_BYTES,
+      dpr: this.layers.dpr,
+      query: (b) => this.grid.query(b),
+      draw: (ctx, ids) => {
+        const list: Stroke[] = [];
+        for (const id of ids) {
+          const s = this.strokes.get(id);
+          if (s) list.push(s);
+        }
+        list.sort((a, b) => a.z - b.z);
+        for (const s of list) {
+          ctx.globalAlpha = s.opacity;
+          ctx.fillStyle = s.color;
+          ctx.fill(outlinePath(s));
+        }
+        ctx.globalAlpha = 1;
+      },
+    });
+    this.inkDirty = true;
+  }
+
+  private schedule(): void {
+    if (!this.raf) this.raf = requestAnimationFrame(this.frame);
+  }
+
+  private frame = (): void => {
+    this.raf = 0;
+    if (this.inkDirty) this.renderInk();
+    if (this.liveDirty) this.renderLive();
+  };
+
+  private renderInk(): void {
+    this.inkDirty = this.tiles.render(this.layers.inkCtx, this.view, this.layers.size);
+    if (this.inkDirty) this.schedule();
+  }
+
+  private clearLive(): void {
+    const { liveCtx, live } = this.layers;
+    liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+    liveCtx.clearRect(0, 0, live.width, live.height);
+    this.liveDirty = false;
+  }
+
+  private renderLive(): void {
+    this.liveDirty = false;
+    const l = this.live;
+    const { liveCtx, dpr } = this.layers;
+    liveCtx.setTransform(1, 0, 0, 1, 0, 0);
+    liveCtx.clearRect(0, 0, this.layers.live.width, this.layers.live.height);
+    if (!l || l.points.length === 0) return;
+    const pts = l.points.slice();
+    // one frame (~16 ms) of linear prediction, replaced by real samples on the next event
+    const n = pts.length;
+    if (n >= 8 && (l.vx || l.vy)) {
+      const z = this.view.zoom;
+      pts.push(pts[n - 4]! + (l.vx * 16) / z, pts[n - 3]! + (l.vy * 16) / z, pts[n - 2]!, pts[n - 1]! + 16);
+    }
+    const temp = { pen: l.pen, size: l.size, points: new Float32Array(pts) } as Stroke;
+    const z = this.view.zoom * dpr;
+    liveCtx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
+    liveCtx.fillStyle = l.color;
+    liveCtx.fill(outlineToPath(strokeOutline(temp, false)));
+  }
+
+  // ---- e2e -----------------------------------------------------------------
+
+  private exposeTestHook(): void {
+    (window as unknown as { __inkpad: unknown }).__inkpad = {
+      strokeCount: () => this.strokes.size,
+      strokes: () =>
+        [...this.strokes.values()].map((s) => ({ id: s.id, pen: s.pen, points: Array.from(s.points) })),
+      outline: (id: ID) => {
+        const s = this.strokes.get(id);
+        return s ? cachedOutline(s) : null;
+      },
+      view: () => ({ ...this.view }),
+      saveStatus: () => this.opts.saveStatus.peek(),
+      flush: () => this.repo.flush(),
+      setPen: (p: PenKind) => this.setPen(p),
+    };
+  }
+}

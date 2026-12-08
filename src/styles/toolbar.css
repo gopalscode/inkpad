@@ -1,0 +1,124 @@
+.toolbar {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: var(--space-2);
+  height: calc(var(--bar-h) + env(safe-area-inset-top));
+  padding: env(safe-area-inset-top) calc(var(--space-3) + env(safe-area-inset-right)) 0
+    calc(var(--space-3) + env(safe-area-inset-left));
+  background: var(--chrome);
+  border-bottom: 1px solid var(--chrome-line);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tb-group {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.tb-right {
+  justify-content: flex-end;
+}
+.tb-center {
+  position: relative;
+}
+
+.tb-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  padding-left: var(--space-1);
+}
+
+.tb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--hit);
+  height: var(--hit);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.tb-btn:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+.tb-btn[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.tb-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  background: transparent;
+}
+
+.tb-divider {
+  width: 1px;
+  height: 24px;
+  margin: 0 var(--space-2);
+  background: var(--chrome-line);
+}
+
+.size-dot {
+  display: block;
+  width: var(--d, 8px);
+  height: var(--d, 8px);
+  border-radius: 50%;
+  background: currentColor;
+}
+.tb-size {
+  color: var(--text);
+}
+
+.size-pop {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--chrome);
+  border: 1px solid var(--chrome-line);
+  border-radius: var(--radius-2);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.12);
+}
+.size-pop[hidden] {
+  display: none;
+}
+.size-presets {
+  display: flex;
+  gap: var(--space-1);
+}
+.size-presets .tb-btn {
+  color: var(--text);
+}
+.size-pop input[type='range'] {
+  width: 100%;
+  accent-color: var(--accent);
+}
+
+.save-badge {
+  font-size: 13px;
+  color: var(--danger);
+  padding-right: var(--space-2);
+}
+
+.boot-error {
+  margin: auto;
+  max-width: 32ch;
+  text-align: center;
+  color: var(--text-muted);
+}
