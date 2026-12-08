@@ -1,0 +1,76 @@
+import type { Command, Stroke } from './types';
+
+export function invert(cmd: Command): Command {
+  switch (cmd.type) {
+    case 'add':
+      return { type: 'remove', strokes: cmd.strokes };
+    case 'remove':
+      return { type: 'add', strokes: cmd.strokes };
+    case 'replace':
+      return { type: 'replace', removed: cmd.added, added: cmd.removed };
+  }
+}
+
+const STROKE_OVERHEAD_BYTES = 200;
+
+function strokesBytes(strokes: Stroke[]): number {
+  let n = 0;
+  for (const s of strokes) n += s.points.byteLength + STROKE_OVERHEAD_BYTES;
+  return n;
+}
+
+export function commandBytes(cmd: Command): number {
+  return cmd.type === 'replace'
+    ? strokesBytes(cmd.removed) + strokesBytes(cmd.added)
+    : strokesBytes(cmd.strokes);
+}
+
+/** Linear undo stack. entries[0..cursor) are done; entries[cursor..] are redoable. */
+export class History {
+  private entries: Command[];
+  private cursor: number;
+
+  constructor(entries: Command[] = [], cursor: number = entries.length) {
+    this.entries = entries;
+    this.cursor = Math.max(0, Math.min(cursor, entries.length));
+  }
+
+  push(cmd: Command): void {
+    this.entries.length = this.cursor;
+    this.entries.push(cmd);
+    this.cursor++;
+  }
+
+  undo(): Command | null {
+    if (this.cursor === 0) return null;
+    this.cursor--;
+    return invert(this.entries[this.cursor]!);
+  }
+
+  redo(): Command | null {
+    if (this.cursor === this.entries.length) return null;
+    return this.entries[this.cursor++]!;
+  }
+
+  get canUndo(): boolean {
+    return this.cursor > 0;
+  }
+
+  get canRedo(): boolean {
+    return this.cursor < this.entries.length;
+  }
+
+  /** The newest entries that fit both caps, with the cursor re-based onto them. */
+  persistable(limit = 200, maxBytes = 2_000_000): { entries: Command[]; cursor: number } {
+    let start = Math.max(0, this.entries.length - limit);
+    let bytes = 0;
+    for (let i = this.entries.length - 1; i >= start; i--) {
+      bytes += commandBytes(this.entries[i]!);
+      if (bytes > maxBytes) {
+        start = i + 1;
+        break;
+      }
+    }
+    return { entries: this.entries.slice(start), cursor: Math.max(0, this.cursor - start) };
+  }
+}
