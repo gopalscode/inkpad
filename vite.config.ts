@@ -1,6 +1,16 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
+import { execSync } from 'node:child_process';
+
+/** Short commit id shown in the debug log, so a device can prove which build it runs. */
+const BUILD = (() => {
+  try {
+    return execSync('git rev-parse --short HEAD').toString().trim();
+  } catch {
+    return 'dev';
+  }
+})();
 
 // SPEC §8.11. Injected only into production builds: Vite's dev server injects inline <style> tags.
 const CSP = [
@@ -18,6 +28,7 @@ const CSP = [
 ].join('; ');
 
 export default defineConfig({
+  define: { __INKPAD_BUILD__: JSON.stringify(BUILD) },
   base: '/inkpad/',
   build: { target: 'es2022', sourcemap: true },
   plugins: [
@@ -34,7 +45,10 @@ export default defineConfig({
     },
     VitePWA({
       injectRegister: 'script',
-      registerType: 'prompt',
+      // No update prompt exists yet, and 'prompt' left new builds waiting until every window was
+      // closed (iPadOS keeps Home Screen apps alive). With skipWaiting below a new build activates
+      // on download; the plain registration script never reloads, so it applies on the next launch.
+      registerType: 'autoUpdate',
       includeAssets: ['icons/*.png', 'icons/*.svg', 'fonts/*.woff2'],
       manifest: {
         name: 'Inkpad',
@@ -57,6 +71,9 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,webmanifest}'],
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
+        // vite-plugin-pwa 2 only sets these for autoUpdate when injectRegister is 'auto'
+        skipWaiting: true,
+        clientsClaim: true,
       },
     }),
   ],

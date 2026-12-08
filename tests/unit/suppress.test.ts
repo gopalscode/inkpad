@@ -42,10 +42,23 @@ describe('suppressSystemGestures', () => {
     expect(fire(button, 'touchend')).toBe(false);
   });
 
+  it('cancels long-press menus and text selection anywhere in the app, toolbar included', () => {
+    expect(fire(button, 'contextmenu')).toBe(true);
+    expect(fire(button, 'selectstart')).toBe(true);
+  });
+
+  it('still lets text fields select text', () => {
+    const input = document.createElement('input');
+    document.body.append(input);
+    expect(fire(input, 'selectstart')).toBe(false);
+    expect(fire(input, 'contextmenu')).toBe(false);
+  });
+
   it('removes every listener when undone', () => {
     undo();
     expect(fire(stage, 'touchstart')).toBe(false);
     expect(fire(document, 'gesturestart')).toBe(false);
+    expect(fire(button, 'contextmenu')).toBe(false);
     undo = () => {};
   });
 });
