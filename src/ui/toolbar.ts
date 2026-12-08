@@ -9,6 +9,7 @@ import type { SaveStatus } from '../storage/repo';
 import { closePopover, openPopover, popoverAnchor } from './popover';
 import { toolOptions } from './toolOptions';
 import { colorPicker } from './colorPicker';
+import { paperIcon, paperOptions } from './paperMenu';
 
 export const TOOL_LABELS: Record<ToolId, string> = {
   ballpoint: PEN_PRESETS.ballpoint.label,
@@ -126,7 +127,12 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   const zoomBtn = button('Fit ink to screen', zoomText, () => editor.fit(), 'tb-zoom');
   const undoBtn = button('Undo', icon(Undo2), () => editor.undo());
   const redoBtn = button('Redo', icon(Redo2), () => editor.redo());
-  right.append(badge, zoomBtn, undoBtn, redoBtn);
+  const paperBtn = button('Paper', paperIcon('dotted'), () => {
+    if (popoverAnchor() === paperBtn) closePopover();
+    else openPopover(paperBtn, paperOptions(editor), 'Paper');
+  });
+  paperBtn.setAttribute('aria-haspopup', 'dialog');
+  right.append(badge, paperBtn, zoomBtn, undoBtn, redoBtn);
 
   bar.append(left, center, right);
   host.prepend(bar);
@@ -184,6 +190,9 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
       colorBtn.dataset.target = target ?? 'none';
       colorBtn.toggleAttribute('data-mixed', target === 'selection' && !c);
       if (!target && popoverAnchor() === colorBtn) closePopover();
+    }),
+    effect(() => {
+      paperBtn.replaceChildren(paperIcon(editor.paper.value.template));
     }),
     effect(() => {
       zoomText.textContent = `${Math.round(editor.zoom.value * 100)}%`;

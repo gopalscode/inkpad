@@ -266,3 +266,19 @@ describe('transform and style saves', () => {
     expect(Array.from(stored!.points)).toEqual([50, 50, 0.5, 0]);
   });
 });
+
+describe('page paper', () => {
+  it('a page starts dotted, and a chosen paper is saved on the page', async () => {
+    const repo = new PageRepo(db, () => {});
+    const { pageId } = await repo.ensureDefaultNotebook();
+    expect((await repo.loadPaper(pageId)).template).toBe('dotted');
+    await repo.setPaper(pageId, { template: 'ruled', color: 'theme' });
+    expect((await repo.loadPaper(pageId)).template).toBe('ruled');
+    expect((await db.get('pages', pageId))!.paper.template).toBe('ruled');
+  });
+
+  it('an unknown page or no database reads as dotted', async () => {
+    expect((await new PageRepo(db, () => {}).loadPaper('nope')).template).toBe('dotted');
+    expect((await new PageRepo(null, () => {}).loadPaper('nope')).template).toBe('dotted');
+  });
+});

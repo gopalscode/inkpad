@@ -1,4 +1,5 @@
 import { signal, type Signal } from '../app/signal';
+import { normalizePaper, paperMarks, type PaperSpec } from '../canvas/paper';
 import { formatRoute } from '../app/route';
 import { SpatialGrid } from '../canvas/grid';
 import { createLayers, type Layers } from '../canvas/layers';
@@ -49,6 +50,7 @@ export interface EditorInit {
   tools: ToolState;
   strokes: Stroke[];
   history: { entries: Command[]; cursor: number };
+  paper?: PaperSpec;
 }
 
 /** iPad Safari kills tabs well before 256 MB of canvas; 96 MB is ~384 tiles, about 4 screens. */
@@ -87,6 +89,7 @@ export class Editor {
   /** The selection's box in client CSS px for the action bar (count 0 = paste point), or null. */
   readonly selection = signal<{ x: number; y: number; w: number; h: number; count: number } | null>(null);
   readonly canPaste = signal(false);
+  readonly paper: Signal<PaperSpec>;
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
   readonly zoom = signal(1);
@@ -139,6 +142,7 @@ export class Editor {
     this.notebookId = init.notebookId;
     this.pageId = init.pageId;
     this.tools = init.tools;
+    this.paper = signal(init.paper ?? normalizePaper(null));
     this.laser = new VanishingInk(this.tools.laser.peek().delayMs);
     this.stopLaserWatch = effect(() => this.laser.setDelay(this.tools.laser.value.delayMs));
     this.view = { ...init.view };
@@ -899,31 +903,49 @@ export class Editor {
     this.schedule();
   };
 
-  /** Dotted paper: a dot every 24 page units, doubling the step when dots would crowd under 12px. */
+  /** The page's paper: plain, dotted, ruled or grid, tiled across the endless board. */
   private renderPaper(): void {
     this.paperDirty = false;
     const { bgCtx, bg, dpr, size } = this.layers;
     bgCtx.setTransform(1, 0, 0, 1, 0, 0);
     bgCtx.clearRect(0, 0, bg.width, bg.height);
-    const { x, y, zoom } = this.view;
-    let step = 24;
-    while (step * zoom < 12) step *= 2;
-    const r = Math.min(1.5, Math.max(0.9, zoom * 1.1)) * dpr;
-    const x0 = Math.floor(x / step) * step;
-    const y0 = Math.floor(y / step) * step;
-    const x1 = x + size.w / zoom;
-    const y1 = y + size.h / zoom;
-    bgCtx.fillStyle = this.cssVar('--paper-dot');
-    bgCtx.beginPath();
-    for (let py = y0; py <= y1; py += step) {
-      const sy = (py - y) * zoom * dpr;
-      for (let px = x0; px <= x1; px += step) {
-        const sx = (px - x) * zoom * dpr;
-        bgCtx.moveTo(sx + r, sy);
-        bgCtx.arc(sx, sy, r, 0, Math.PI * 2);
+    const m = paperMarks(this.paper.peek().template, this.view, size.w, size.h);
+    const color = this.cssVar('--paper-dot');
+    if (m.dots.length) {
+      const r = Math.min(1.5, Math.max(0.9, this.view.zoom * 1.1)) * dpr;
+      bgCtx.fillStyle = color;
+      bgCtx.beginPath();
+      for (const [x, y] of m.dots) {
+        bgCtx.moveTo(x * dpr + r, y * dpr);
+        bgCtx.arc(x * dpr, y * dpr, r, 0, Math.PI * 2);
       }
+      bgCtx.fill();
     }
-    bgCtx.fill();
+    if (m.hLines.length || m.vLines.length) {
+      // one device pixel, centred on the pixel grid so rules stay crisp
+      bgCtx.strokeStyle = color;
+      bgCtx.lineWidth = 1;
+      bgCtx.beginPath();
+      for (const y of m.hLines) {
+        const py = Math.round(y * dpr) + 0.5;
+        bgCtx.moveTo(0, py);
+        bgCtx.lineTo(bg.width, py);
+      }
+      for (const x of m.vLines) {
+        const px = Math.round(x * dpr) + 0.5;
+        bgCtx.moveTo(px, 0);
+        bgCtx.lineTo(px, bg.height);
+      }
+      bgCtx.stroke();
+    }
+  }
+
+  /** Change the page's paper; saved at once, not an undo step (it isn't ink). */
+  setPaper(paper: PaperSpec): void {
+    this.paper.value = paper;
+    void this.repo.setPaper(this.pageId, paper);
+    this.paperDirty = true;
+    this.schedule();
   }
 
   private renderInk(): void {

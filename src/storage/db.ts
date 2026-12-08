@@ -1,10 +1,11 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { BBox, Command, ID, PenKind, Stroke } from '../model/types';
+import type { PaperSpec } from '../canvas/paper';
 
 export const DB_NAME = 'inkpad';
 export const DB_VERSION = 1;
 
-export type PaperSpec = { template: 'blank'; color: 'theme' };
+export type { PaperSpec };
 export interface Notebook {
   id: ID;
   folderId: ID | null;

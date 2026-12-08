@@ -1,6 +1,7 @@
 import { ulid } from '../model/ulid';
 import type { Command, ID, Stroke, ViewState } from '../model/types';
 import type { InkpadDB, Notebook, Page } from './db';
+import { normalizePaper, type PaperSpec } from '../canvas/paper';
 
 export type SaveStatus = 'saving' | 'saved' | 'error';
 export type PersistedHistory = { entries: Command[]; cursor: number };
@@ -82,7 +83,7 @@ export class PageRepo {
       title: 'My notes',
       cover: { color: 'ink' },
       mode: 'infinite',
-      paper: { template: 'blank', color: 'theme' },
+      paper: { template: 'dotted', color: 'theme' },
       tags: [],
       favorite: false,
       pinned: false,
@@ -244,7 +245,7 @@ export class PageRepo {
     const pages = tx.objectStore('pages');
     const now = Date.now();
     const nb = await notebooks.get(notebookId);
-    const paper = { template: 'blank' as const, color: 'theme' as const };
+    const paper: PaperSpec = { template: 'dotted', color: 'theme' };
     if (!nb) {
       await notebooks.put({
         id: notebookId,
@@ -276,6 +277,29 @@ export class PageRepo {
       await this.db.put('settings', { key: VIEW_KEY, value: v });
     } catch {
       /* the next save or a reconnect will write it */
+    }
+  }
+
+  /** The page's paper. Anything missing or unknown (and v0.1's 'blank') reads as dotted. */
+  async loadPaper(pageId: ID): Promise<PaperSpec> {
+    if (!this.db) return normalizePaper(null);
+    try {
+      return normalizePaper((await this.db.get('pages', pageId))?.paper);
+    } catch {
+      return normalizePaper(null);
+    }
+  }
+
+  /** Save the page's paper at once. Best effort: the page itself is never at risk. */
+  async setPaper(pageId: ID, paper: PaperSpec): Promise<void> {
+    if (!this.db) return;
+    try {
+      const tx = this.db.transaction('pages', 'readwrite');
+      const page = await tx.store.get(pageId);
+      if (page) await tx.store.put({ ...page, paper, updatedAt: Date.now() });
+      await tx.done;
+    } catch {
+      /* choosing again writes it again */
     }
   }
 

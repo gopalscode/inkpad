@@ -8,6 +8,7 @@ import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
 import { mountSelectionBar } from './ui/selectionBar';
 import { mountHoldRing } from './ui/holdRing';
+import type { PaperSpec } from './canvas/paper';
 import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
 import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
@@ -38,13 +39,18 @@ async function boot(): Promise<void> {
   let restore: Awaited<ReturnType<PageRepo['loadView']>> = null;
   let strokes: Stroke[] = [];
   let history: PersistedHistory = { entries: [], cursor: 0 };
+  let paper: PaperSpec | undefined;
   if (db) {
     const def = await repo.ensureDefaultNotebook();
     const saved = await repo.loadView();
     ids.pageId = route.p ?? saved?.pageId ?? def.pageId;
     ids.notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
     restore = saved && saved.pageId === ids.pageId ? saved : null;
-    [strokes, history] = await Promise.all([repo.loadStrokes(ids.pageId), repo.loadHistory(ids.pageId)]);
+    [strokes, history, paper] = await Promise.all([
+      repo.loadStrokes(ids.pageId),
+      repo.loadHistory(ids.pageId),
+      repo.loadPaper(ids.pageId),
+    ]);
   }
   const { notebookId, pageId } = ids;
 
@@ -85,6 +91,7 @@ async function boot(): Promise<void> {
       tools,
       strokes,
       history,
+      paper,
     },
     { drawWithFinger: () => false, saveStatus },
   );
