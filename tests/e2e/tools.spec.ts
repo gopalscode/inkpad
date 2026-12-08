@@ -351,3 +351,21 @@ test('pointing still with the laser never opens the ring', async ({ page }) => {
   await expect(ring(page)).toHaveCount(0);
   await penAt(page, 'pointerup', 400, 400);
 });
+
+test('dragging the hue strip over a selection recolours it once, as one undo step', async ({ page }) => {
+  await drawPen(page, line(100, 200, 300, 200, 20));
+  await tray(page, 'Lasso').click();
+  await drawPen(page, box(80, 170, 320, 230));
+  await page.getByRole('button', { name: 'Colour' }).click();
+  const strip = popover(page).locator('.hue-strip');
+  const b = (await strip.boundingBox())!;
+  const y = b.y + b.height / 2;
+  await page.mouse.move(b.x + 10, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) await page.mouse.move(b.x + 10 + (i * (b.width - 20)) / 12, y);
+  await page.mouse.up();
+  const after = (await hook(page, (h) => h.strokes()))[0]!.color;
+  expect(after).not.toBe('#1d1b19');
+  await hook(page, (h) => h.undo());
+  expect((await hook(page, (h) => h.strokes()))[0]!.color).toBe('#1d1b19');
+});

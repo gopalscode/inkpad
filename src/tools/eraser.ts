@@ -23,30 +23,6 @@ function distToPath(px: number, py: number, path: number[]): number {
   return d;
 }
 
-/**
- * Resample a stroke so consecutive points are at most `step` apart, so point-level erasing
- * can't skip over a thin eraser crossing a long segment.
- */
-function densify(points: Float32Array, step: number): number[] {
-  const out: number[] = [];
-  const n = points.length / POINT_STRIDE;
-  for (let i = 0; i < n; i++) {
-    const o = i * POINT_STRIDE;
-    if (i > 0) {
-      const p = o - POINT_STRIDE;
-      const len = Math.hypot(points[o]! - points[p]!, points[o + 1]! - points[p + 1]!);
-      const k = Math.ceil(len / step);
-      for (let j = 1; j < k; j++) {
-        const f = j / k;
-        for (let c = 0; c < POINT_STRIDE; c++)
-          out.push(points[p + c]! + (points[o + c]! - points[p + c]!) * f);
-      }
-    }
-    for (let c = 0; c < POINT_STRIDE; c++) out.push(points[o + c]!);
-  }
-  return out;
-}
-
 function touches(s: Stroke, path: number[], radius: number): boolean {
   const reach = radius + s.size / 2;
   const pts = s.points;
@@ -78,14 +54,48 @@ export function eraseHits(strokes: Stroke[], path: number[], radius: number): ID
 export function splitStroke(stroke: Stroke, path: number[], radius: number): Stroke[] {
   if (!touches(stroke, path, radius)) return [stroke];
   const reach = radius + stroke.size / 2;
-  const pts = densify(stroke.points, Math.max(radius / 2, 0.5));
+  const pts = stroke.points;
+  const n = pts.length / POINT_STRIDE;
+  const step = Math.max(radius / 2, 0.5);
+  const lerp = (a: number, b: number, f: number) => {
+    const out: number[] = [];
+    for (let c = 0; c < POINT_STRIDE; c++) out.push(pts[a + c]! + (pts[b + c]! - pts[a + c]!) * f);
+    return out;
+  };
+  const outside = (q: number[]) => distToPath(q[0]!, q[1]!, path) > reach;
+  /** The point just outside the eraser between fraction fOut (outside) and fIn (inside) of a→b. */
+  const boundary = (a: number, b: number, fOut: number, fIn: number) => {
+    for (let i = 0; i < 16; i++) {
+      const mid = (fOut + fIn) / 2;
+      if (outside(lerp(a, b, mid))) fOut = mid;
+      else fIn = mid;
+    }
+    return lerp(a, b, fOut);
+  };
+
+  // Original points survive untouched; only the cut ends are new, so the kept ink keeps its shape.
   const runs: number[][] = [];
   let run: number[] = [];
-  for (let i = 0; i < pts.length; i += POINT_STRIDE) {
-    if (distToPath(pts[i]!, pts[i + 1]!, path) <= reach) {
-      if (run.length) runs.push(run);
-      run = [];
-    } else for (let c = 0; c < POINT_STRIDE; c++) run.push(pts[i + c]!);
+  let prevOut = outside(lerp(0, 0, 0));
+  if (prevOut) run.push(...lerp(0, 0, 0));
+  for (let k = 1; k < n; k++) {
+    const a = (k - 1) * POINT_STRIDE;
+    const b = k * POINT_STRIDE;
+    const len = Math.hypot(pts[b]! - pts[a]!, pts[b + 1]! - pts[a + 1]!);
+    const m = Math.max(1, Math.ceil(len / step));
+    for (let j = 1; j <= m; j++) {
+      const qOut = outside(lerp(a, b, j / m));
+      if (prevOut && !qOut) {
+        run.push(...boundary(a, b, (j - 1) / m, j / m)); // entering the eraser: close the run
+        runs.push(run);
+        run = [];
+      } else if (!prevOut && qOut) {
+        // leaving the eraser: start a run at the cut (the vertex itself is added below)
+        run.push(...boundary(a, b, j / m, (j - 1) / m));
+      }
+      prevOut = qOut;
+    }
+    if (prevOut) run.push(...lerp(b, b, 0));
   }
   if (run.length) runs.push(run);
   return runs

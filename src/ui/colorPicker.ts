@@ -49,9 +49,14 @@ function draggable(area: HTMLElement, onMove: (fx: number, fy: number) => void, 
 /**
  * Palette panel: 12 swatches, recent colours, favourites (+ adds the current one) and a custom
  * colour from a saturation/brightness square, a hue strip and a hex field. Every choice goes
- * through onPick; a finished choice is pushed to recents.
+ * through onPick: final is false for the colours passed through mid-drag, true once the choice is
+ * made (a tap, a hex, or the drag's end), which is also when it joins the recents.
  */
-export function colorPicker(tools: ToolState, initial: string, onPick: (c: string) => void): HTMLElement {
+export function colorPicker(
+  tools: ToolState,
+  initial: string,
+  onPick: (c: string, final: boolean) => void,
+): HTMLElement {
   const root = el('div', 'picker');
   let color = initial.toLowerCase();
   let hsb = hexToHsb(color);
@@ -131,6 +136,7 @@ export function colorPicker(tools: ToolState, initial: string, onPick: (c: strin
     mark();
   }
   function commit() {
+    onPick(color, true);
     tools.recents.value = pushRecent(tools.recents.peek(), color);
     renderRows();
   }
@@ -138,9 +144,9 @@ export function colorPicker(tools: ToolState, initial: string, onPick: (c: strin
     color = c.toLowerCase();
     // dragging keeps the exact HSB (a grey would otherwise lose its hue)
     hsb = keep ?? hexToHsb(color);
-    onPick(color);
     show();
     if (done) commit();
+    else onPick(color, false);
   }
 
   const label = (t: string) => el('span', 'picker-label', t);

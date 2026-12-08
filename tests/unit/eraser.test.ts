@@ -66,6 +66,19 @@ describe('splitStroke (partial eraser)', () => {
     expect(Math.min(...xs(f[1]!))).toBeGreaterThan(55);
   });
 
+  it('fragments keep the original points, adding only one point at each cut', () => {
+    // reach = 8 + 1 = 9, so x in [41, 59] is erased; the cut points sit just outside it
+    const [a, b] = splitStroke(hline('s'), [50, -10, 50, 10], 8);
+    const ax = xs(a!);
+    const bx = xs(b!);
+    expect(ax.slice(0, -1)).toEqual([0, 10, 20, 30, 40]);
+    expect(ax.at(-1)).toBeGreaterThan(40);
+    expect(ax.at(-1)).toBeLessThan(41);
+    expect(bx.slice(1)).toEqual([60, 70, 80, 90, 100]);
+    expect(bx[0]).toBeGreaterThan(59);
+    expect(bx[0]).toBeLessThan(60);
+  });
+
   it('erasing the whole stroke leaves nothing', () => {
     expect(splitStroke(hline('s'), [-10, 0, 110, 0], 8)).toEqual([]);
   });

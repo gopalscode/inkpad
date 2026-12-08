@@ -107,9 +107,10 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
     if (!target) return;
     const initial =
       target === 'selection' ? (editor.selectionColor() ?? tools.ink.ballpoint.peek().color) : tools.ink[target].peek().color;
-    const picker = colorPicker(tools, initial, (c) => {
-      if (target === 'selection') editor.restyleSelection({ color: c });
-      else tools.setInk(target, { color: c });
+    const picker = colorPicker(tools, initial, (c, final) => {
+      // a selection is restyled once per choice, so a drag through the hues is one undo step
+      if (target !== 'selection') tools.setInk(target, { color: c });
+      else if (final) editor.restyleSelection({ color: c });
     });
     openPopover(colorBtn, picker, 'Colour');
   }
