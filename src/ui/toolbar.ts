@@ -1,19 +1,13 @@
-import { Brush, createElement, PenLine, PencilLine, PenTool, Redo2, Undo2, type IconNode } from 'lucide';
+import { createElement, Redo2, Undo2, type IconNode } from 'lucide';
+import { penArt } from './penArt';
 import { effect, type Signal } from '../app/signal';
 import type { Editor } from '../editor/editor';
 import { PEN_ORDER, PEN_PRESETS } from '../ink/pens';
 import type { PenKind } from '../model/types';
 import type { SaveStatus } from '../storage/repo';
 
-const PEN_ICONS: Record<PenKind, IconNode> = {
-  ballpoint: PenLine,
-  fountain: PenTool,
-  brush: Brush,
-  mono: PencilLine,
-};
-
 function icon(node: IconNode): SVGElement {
-  return createElement(node, { width: 20, height: 20, 'stroke-width': 1.75, 'aria-hidden': 'true' });
+  return createElement(node, { width: 20, height: 20, 'stroke-width': 1.5, 'aria-hidden': 'true' });
 }
 
 function button(label: string, child: Node, onClick: () => void, extraClass = ''): HTMLButtonElement {
@@ -44,11 +38,14 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   const center = document.createElement('div');
   center.className = 'tb-group tb-center';
   const penButtons = new Map<PenKind, HTMLButtonElement>();
+  const tray = document.createElement('div');
+  tray.className = 'pen-tray';
+  center.appendChild(tray);
   for (const p of PEN_ORDER) {
-    const b = button(PEN_PRESETS[p].label, icon(PEN_ICONS[p]), () => editor.setPen(p), 'tb-pen');
+    const b = button(PEN_PRESETS[p].label, penArt(p), () => editor.setPen(p), 'tb-pen');
     b.dataset.pen = p;
     penButtons.set(p, b);
-    center.appendChild(b);
+    tray.appendChild(b);
   }
   const divider = document.createElement('span');
   divider.className = 'tb-divider';
@@ -91,9 +88,11 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   const badge = document.createElement('span');
   badge.className = 'save-badge';
   badge.setAttribute('role', 'status');
+  const zoomText = document.createElement('span');
+  const zoomBtn = button('Fit ink to screen', zoomText, () => editor.fit(), 'tb-zoom');
   const undoBtn = button('Undo', icon(Undo2), () => editor.undo());
   const redoBtn = button('Redo', icon(Redo2), () => editor.redo());
-  right.append(badge, undoBtn, redoBtn);
+  right.append(badge, zoomBtn, undoBtn, redoBtn);
 
   bar.append(left, center, right);
   host.prepend(bar);
@@ -125,6 +124,9 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
       dot.style.setProperty('--d', `${Math.min(4 + s * 1.6, 26)}px`);
       for (const b of presets.querySelectorAll<HTMLButtonElement>('button'))
         b.setAttribute('aria-pressed', String(Number(b.dataset.size) === s));
+    }),
+    effect(() => {
+      zoomText.textContent = `${Math.round(editor.zoom.value * 100)}%`;
     }),
     effect(() => {
       undoBtn.disabled = !editor.canUndo.value;

@@ -101,13 +101,21 @@ test('a single tap of the pen leaves a dot', async ({ page }) => {
 });
 
 test('the app opens offline after the first load', async ({ page, context }) => {
-  await page.waitForFunction(
-    async () => (await navigator.serviceWorker.getRegistration())?.active?.state === 'activated',
-  );
-  await page.reload(); // let the service worker control the page
+  // wait for the service worker to finish activating (an async predicate in waitForFunction would not wait)
+  await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
+    const sw = reg.active!;
+    if (sw.state !== 'activated')
+      await new Promise<void>((res) =>
+        sw.addEventListener('statechange', () => sw.state === 'activated' && res()),
+      );
+  });
+  await page.reload();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('#app[data-ready="true"]')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Fountain' })).toBeVisible();
+  expect(await count(page)).toBe(0);
   await context.setOffline(false);
 });

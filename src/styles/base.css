@@ -27,6 +27,7 @@ body {
 
 .stage {
   position: relative;
+  background: var(--paper);
   flex: 1;
   overflow: hidden;
   touch-action: none;

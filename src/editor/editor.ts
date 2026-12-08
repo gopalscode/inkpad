@@ -62,6 +62,8 @@ export class Editor {
   private maxZ = 0;
   private live: LiveStroke | null = null;
   private inkDirty = true;
+  private paperDirty = true;
+  private colorScheme = matchMedia('(prefers-color-scheme: dark)');
   private liveDirty = false;
   private raf = 0;
   private viewDirty = false;
@@ -109,10 +111,12 @@ export class Editor {
       if (this.layers.resize()) {
         if (this.layers.dpr !== dprBefore) this.makeTiles();
         this.inkDirty = true;
+        this.paperDirty = true;
         this.liveDirty = true;
         this.schedule();
       }
     });
+    this.colorScheme.addEventListener('change', this.onSchemeChange);
     this.resizeObserver.observe(this.stage);
 
     this.viewTimer = setInterval(() => this.saveViewIfDirty(), VIEW_SAVE_MS);
@@ -127,6 +131,7 @@ export class Editor {
     cancelAnimationFrame(this.raf);
     clearInterval(this.viewTimer);
     this.resizeObserver.disconnect();
+    this.colorScheme.removeEventListener('change', this.onSchemeChange);
     this.router.destroy();
     document.removeEventListener('visibilitychange', this.onHide);
     window.removeEventListener('pagehide', this.onHide);
@@ -318,6 +323,7 @@ export class Editor {
     this.zoom.value = v.zoom;
     this.viewDirty = true;
     this.inkDirty = true;
+    this.paperDirty = true;
     if (this.live) this.liveDirty = true;
     this.schedule();
   }
@@ -374,9 +380,42 @@ export class Editor {
 
   private frame = (): void => {
     this.raf = 0;
+    if (this.paperDirty) this.renderPaper();
     if (this.inkDirty) this.renderInk();
     if (this.liveDirty) this.renderLive();
   };
+
+  private onSchemeChange = (): void => {
+    this.paperDirty = true;
+    this.schedule();
+  };
+
+  /** Dotted paper: a dot every 24 page units, doubling the step when dots would crowd under 12px. */
+  private renderPaper(): void {
+    this.paperDirty = false;
+    const { bgCtx, bg, dpr, size } = this.layers;
+    bgCtx.setTransform(1, 0, 0, 1, 0, 0);
+    bgCtx.clearRect(0, 0, bg.width, bg.height);
+    const { x, y, zoom } = this.view;
+    let step = 24;
+    while (step * zoom < 12) step *= 2;
+    const r = Math.min(1.5, Math.max(0.9, zoom * 1.1)) * dpr;
+    const x0 = Math.floor(x / step) * step;
+    const y0 = Math.floor(y / step) * step;
+    const x1 = x + size.w / zoom;
+    const y1 = y + size.h / zoom;
+    bgCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--paper-dot').trim();
+    bgCtx.beginPath();
+    for (let py = y0; py <= y1; py += step) {
+      const sy = (py - y) * zoom * dpr;
+      for (let px = x0; px <= x1; px += step) {
+        const sx = (px - x) * zoom * dpr;
+        bgCtx.moveTo(sx + r, sy);
+        bgCtx.arc(sx, sy, r, 0, Math.PI * 2);
+      }
+    }
+    bgCtx.fill();
+  }
 
   private renderInk(): void {
     this.inkDirty = this.tiles.render(this.layers.inkCtx, this.view, this.layers.size);
