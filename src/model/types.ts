@@ -41,6 +41,9 @@ export interface StylePatch {
   z?: number;
   /** An item's whole data (text and table edits). */
   data?: unknown;
+  /** An item's box, which grows with its text or rows. */
+  w?: number;
+  h?: number;
 }
 
 /**

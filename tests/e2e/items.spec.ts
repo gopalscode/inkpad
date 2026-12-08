@@ -22,6 +22,21 @@ async function inkAlpha(page: Page, x: number, y: number): Promise<number> {
   );
 }
 
+/** Whether any committed ink lies in a CSS-px rectangle of the stage. */
+async function inkIn(page: Page, x0: number, y0: number, x1: number, y1: number): Promise<boolean> {
+  await hook(page, (h) => h.renderNow());
+  return page.evaluate(
+    ({ x0, y0, x1, y1 }) => {
+      const c = document.querySelector<HTMLCanvasElement>('canvas[data-layer="ink"]')!;
+      const k = c.width / c.getBoundingClientRect().width;
+      const d = c.getContext('2d')!.getImageData(x0 * k, y0 * k, (x1 - x0) * k, (y1 - y0) * k).data;
+      for (let i = 3; i < d.length; i += 4) if (d[i]! > 0) return true;
+      return false;
+    },
+    { x0, y0, x1, y1 },
+  );
+}
+
 const box = (x0: number, y0: number, x1: number, y1: number) => [
   ...line(x0, y0, x1, y0, 8),
   ...line(x1, y0, x1, y1, 8),
@@ -185,4 +200,132 @@ test('the same circle lifted at once stays ink', async ({ page }) => {
   await drawAndRest(page, roughCircle(300, 350, 80), 0);
   expect(await hook(page, (h) => h.items())).toHaveLength(0);
   expect(await hook(page, (h) => h.strokeCount())).toBe(1);
+});
+
+/** A quick one-finger tap at a canvas point. */
+async function fingerTap(page: Page, x: number, y: number) {
+  await page.evaluate(
+    ({ x, y }) => {
+      const el = document.querySelector<HTMLCanvasElement>('canvas[data-layer="live"]')!;
+      const r = el.getBoundingClientRect();
+      const ev = (type: string, buttons: number) =>
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerType: 'touch',
+          pointerId: 11,
+          isPrimary: true,
+          clientX: r.left + x,
+          clientY: r.top + y,
+          width: 20,
+          height: 20,
+          buttons,
+        });
+      el.dispatchEvent(ev('pointerdown', 1));
+      el.dispatchEvent(ev('pointerup', 0));
+    },
+    { x, y },
+  );
+}
+
+type Data = { data: { text?: string; cells?: string[][] } };
+
+test('Insert, Text: tap, type, put the keyboard away, and it is saved', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  const box = page.getByRole('textbox', { name: 'Text' });
+  await expect(box).toBeFocused();
+  await page.keyboard.type('Two pointers');
+  await page.keyboard.press('Escape');
+  await expect(box).toBeHidden();
+  const items = await hook(page, (h) => h.items());
+  expect(items).toHaveLength(1);
+  expect((items[0] as unknown as Data).data.text).toBe('Two pointers');
+  expect(await inkIn(page, 200, 290, 300, 310)).toBe(true); // painted on the canvas
+
+  await flush(page);
+  await open(page);
+  expect(((await hook(page, (h) => h.items()))[0] as unknown as Data).data.text).toBe('Two pointers');
+  // a tap on it opens it again with its text
+  await fingerTap(page, 210, 300);
+  await expect(page.getByRole('textbox', { name: 'Text' })).toHaveValue('Two pointers');
+});
+
+test('a new text box left empty adds nothing', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Text', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  await page.keyboard.press('Escape');
+  expect(await hook(page, (h) => h.items())).toHaveLength(0);
+  expect(
+    await page.evaluate(() => document.querySelector('.tb-btn[aria-label="Undo"]')!.hasAttribute('disabled')),
+  ).toBe(true);
+});
+
+test('a 2 × 2 table: type into a cell, put the app away at once, and the cell keeps it', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Fewer rows' }).click();
+  await page.getByRole('button', { name: 'Fewer columns' }).click();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  const table = (await hook(page, (h) => h.items()))[0] as unknown as {
+    data: { rows: number[]; cols: number[]; cells: string[][] };
+  };
+  expect(table.data.cells).toEqual([
+    ['', ''],
+    ['', ''],
+  ]);
+  // the middle of cell (1, 1)
+  const [c0, r0] = [table.data.cols[0]!, table.data.rows[0]!];
+  await fingerTap(page, 200 + c0 + 20, 300 + r0 + 10);
+  await expect(page.getByRole('textbox', { name: 'Table cell' })).toBeFocused();
+  await page.keyboard.type('mid');
+  // put away well inside the 500 ms pause that would otherwise save it
+  await page.evaluate(async () => {
+    dispatchEvent(new Event('pagehide'));
+    await (window as unknown as { __inkpad: { flush(): Promise<void> } }).__inkpad.flush();
+  });
+  await open(page);
+  const cells = ((await hook(page, (h) => h.items()))[0] as unknown as Data).data.cells;
+  expect(cells).toEqual([
+    ['', ''],
+    ['', 'mid'],
+  ]);
+});
+
+test('a selected table grows a row and a column from its menu, one undo each', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await fingerTap(page, 200, 300); // placed and selected
+  const bar = page.locator('.sel-bar');
+  await bar.getByRole('button', { name: 'Add row' }).click();
+  await bar.getByRole('button', { name: 'Add column' }).click();
+  const size = async () => {
+    const t = (await hook(page, (h) => h.items()))[0] as unknown as Data;
+    return [t.data.cells!.length, t.data.cells![0]!.length];
+  };
+  expect(await size()).toEqual([4, 4]);
+  await hook(page, (h) => h.undo());
+  expect(await size()).toEqual([4, 3]);
+});
+
+test('Tab moves to the next cell, keeping what was typed in each', async ({ page }) => {
+  await open(page);
+  await page.getByRole('button', { name: 'Insert' }).click();
+  await page.getByRole('button', { name: 'Table', exact: true }).click();
+  await fingerTap(page, 200, 300);
+  await fingerTap(page, 210, 310); // cell (0, 0)
+  await page.keyboard.type('Approach');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Time');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('Space');
+  await page.keyboard.press('Escape');
+  const cells = ((await hook(page, (h) => h.items()))[0] as unknown as Data).data.cells!;
+  expect(cells[0]).toEqual(['Approach', 'Time', 'Space']);
 });

@@ -3,7 +3,9 @@ export type GestureEvent =
   | { type: 'redo' }
   | { type: 'fit' }
   | { type: 'pan'; dx: number; dy: number }
-  | { type: 'pinch'; cx: number; cy: number; factor: number };
+  | { type: 'pinch'; cx: number; cy: number; factor: number }
+  /** One finger, quick and still: client point where it went down. */
+  | { type: 'tap'; x: number; y: number };
 
 const TAP_MS = 250;
 const TAP_SLOP_PX = 10;
@@ -16,7 +18,7 @@ interface Finger {
   sy: number;
 }
 
-/** Pure multi-touch recogniser: taps (2 = undo, 3 = redo, double 2 = fit), pan and pinch. */
+/** Pure multi-touch recogniser: taps (1 = tap, 2 = undo, 3 = redo, double 2 = fit), pan and pinch. */
 export class GestureRecognizer {
   private fingers = new Map<number, Finger>();
   private startT = 0;
@@ -24,12 +26,15 @@ export class GestureRecognizer {
   private moved = false;
   private last: { cx: number; cy: number; dist: number; count: number } | null = null;
   private lastTwoTapT = -Infinity;
+  /** Where the first finger of the sequence went down. */
+  private origin = { x: 0, y: 0 };
 
   down(id: number, x: number, y: number, t: number): void {
     if (this.fingers.size === 0) {
       this.startT = t;
       this.maxCount = 0;
       this.moved = false;
+      this.origin = { x, y };
     }
     this.fingers.set(id, { x, y, sx: x, sy: y });
     this.maxCount = Math.max(this.maxCount, this.fingers.size);
@@ -77,7 +82,7 @@ export class GestureRecognizer {
       this.lastTwoTapT = t;
       return [{ type: 'undo' }];
     }
-    return [];
+    return [{ type: 'tap', ...this.origin }];
   }
 
   cancel(id: number): void {

@@ -17,9 +17,29 @@ import {
 import { capturePressure } from '../ink/pens';
 import { paintElements, paintItem } from '../ink/paint';
 import { placedShape, recognizedItem } from '../items/shapes';
+import { DEFAULT_TEXT_W, LINE_HEIGHT, TEXT_PAD, textBoxHeight } from '../items/text';
+import {
+  addCol,
+  addRow,
+  colBorderAt,
+  emptyTable,
+  fitRows,
+  resizeCol,
+  tableCellAt,
+  tableMeasure,
+  tableSize,
+} from '../items/table';
 import { recognize } from '../ink/recognize';
-import { isItem, type Element, type Item, type ShapeItem } from '../items/types';
-import { itemBBox } from '../items/geometry';
+import {
+  isItem,
+  type Element,
+  type Item,
+  type ShapeItem,
+  type TableItem,
+  type TextData,
+  type TextItem,
+} from '../items/types';
+import { itemBBox, itemHit } from '../items/geometry';
 import { HoldDetector } from '../input/hold';
 import { displayColor } from '../tools/palette';
 import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
@@ -29,7 +49,15 @@ import { applyMatrix } from '../tools/transform';
 import { VanishingInk } from '../tools/laser';
 import { rectPolygon, selectByLasso, selectionBBox } from '../tools/lasso';
 import { corners, dragMatrix, hitHandle, rotateKnob, type Handle } from '../tools/selectDrag';
-import { applyPoint, compose, IDENTITY, isIdentity, translate, type Matrix } from '../model/matrix';
+import {
+  applyPoint,
+  compose,
+  IDENTITY,
+  invertMatrix,
+  isIdentity,
+  translate,
+  type Matrix,
+} from '../model/matrix';
 import { effect } from '../app/signal';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type HoldSession, type Sample } from '../input/router';
@@ -45,6 +73,14 @@ export interface ClientHoldSession {
   end(x: number, y: number): void;
   cancel(): void;
 }
+
+/** What the Insert menu can arm the next press to place. */
+export type PlaceKind = 'shape' | 'text' | 'table';
+
+/** A text box, or one cell of a table, to type into. */
+export type EditTarget =
+  | { item: TextItem; draft: boolean; cell?: undefined }
+  | { item: TableItem; cell: [number, number]; draft: false };
 
 export interface EditorInit {
   notebookId: ID;
@@ -64,6 +100,11 @@ const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
 /** A placing drag shorter than this (screen px) is a tap: the shape gets its default size. */
 const PLACE_TAP_PX = 8;
+/** New text and table text size, page units. */
+const TEXT_SIZE = 18;
+const TABLE_TEXT_SIZE = 16;
+/** How near a table's column border (screen px) a press grabs it. */
+const COL_GRAB_PX = 8;
 /** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
 const STRAIGHTEN_HOLD_MS = 400;
 /** A pen resting this long after drawing snaps the drawing to a clean shape (SPEC §5). */
@@ -100,7 +141,11 @@ export class Editor {
   readonly selection = signal<{ x: number; y: number; w: number; h: number; count: number } | null>(null);
   readonly canPaste = signal(false);
   /** What the next press places instead of drawing (chosen from the Insert menu), or null. */
-  readonly placing = signal<'shape' | null>(null);
+  readonly placing = signal<PlaceKind | null>(null);
+  /** Bumps whenever the view moves, so overlays (the text editor) can follow it. */
+  readonly viewVersion = signal(0);
+  /** Set by the text editor: opens it on a text box or a table cell. A draft is not on the page yet. */
+  textHandler: ((target: EditTarget) => void) | null = null;
   readonly paper: Signal<PaperSpec>;
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
@@ -130,6 +175,10 @@ export class Editor {
   private hidden = new Set<ID>();
   /** A shape being dragged out: press and current point, page units. */
   private placeDrag: { x0: number; y0: number; x1: number; y1: number } | null = null;
+  /** Rows and columns for the next table placed. */
+  private tableShape = { rows: 3, cols: 3 };
+  /** A table column border being dragged: the table, the column, and the page x it started at. */
+  private colDrag: { id: ID; col: number; x0: number; width: number; preview: TableItem } | null = null;
   private clipboard: Element[] = [];
   private pasteAt: [number, number] | null = null;
   private stopToolWatch: () => void;
@@ -278,6 +327,7 @@ export class Editor {
 
   private strokeStart(s: Sample): void {
     if (this.placing.peek()) return this.placeStart(s);
+    if (this.colDragStart(s)) return;
     if (this.sel) {
       const h = hitHandle(this.sel.bbox, IDENTITY, this.view, s.x, s.y);
       if (h) return this.selDragStart(h, s);
@@ -322,6 +372,7 @@ export class Editor {
 
   private strokeMove(samples: Sample[]): void {
     if (this.placeDrag) return this.placeMove(samples.at(-1)!);
+    if (this.colDrag) return this.colDragMove(samples.at(-1)!);
     if (this.erase) return this.eraseMove(samples);
     if (this.selDrag) return this.selDragMove(samples.at(-1)!);
     if (this.lasso) return this.lassoMove(samples);
@@ -369,6 +420,7 @@ export class Editor {
 
   private strokeEnd(): void {
     if (this.placeDrag) return this.placeEnd();
+    if (this.colDrag) return this.colDragEnd();
     if (this.erase) return this.eraseEnd();
     if (this.selDrag) return this.selDragEnd();
     if (this.lasso) return this.lassoEnd();
@@ -437,6 +489,8 @@ export class Editor {
 
   private strokeCancel(): void {
     this.placeDrag = null;
+    if (this.colDrag) this.unhide();
+    this.colDrag = null;
     if (this.selDrag) {
       this.selDrag = null;
       this.unhide();
@@ -454,9 +508,13 @@ export class Editor {
 
   // ---- placing shapes ------------------------------------------------------
 
-  /** Arm the next press to place a shape (the kind and fill come from the tool state). */
-  beginPlace(kind: 'shape'): void {
+  /**
+   * Arm the next press (pen) or tap (finger) to place a shape, a text box or a table. The shape's
+   * kind and fill come from the tool state; a table's size is given here.
+   */
+  beginPlace(kind: PlaceKind, table?: { rows: number; cols: number }): void {
     this.clearSelection();
+    if (table) this.tableShape = table;
     this.placing.value = kind;
   }
 
@@ -494,11 +552,233 @@ export class Editor {
   }
 
   private placeEnd(): void {
+    const d = this.placeDrag!;
+    if (this.placing.peek() !== 'shape') {
+      this.placeDrag = null;
+      return this.placeAt(d.x0, d.y0);
+    }
     const item = { ...this.placedNow(), z: ++this.maxZ };
     this.placeDrag = null;
     this.placing.value = null;
     this.commit({ type: 'add', strokes: [item] });
     this.setSelection([item.id]);
+  }
+
+  /** Place what is armed at a page point: a shape at its default size, a text box, or a table. */
+  private placeAt(x: number, y: number): void {
+    const kind = this.placing.peek();
+    this.placing.value = null;
+    this.liveDirty = true;
+    this.schedule();
+    if (kind === 'shape') {
+      this.placeDrag = { x0: x, y0: y, x1: x, y1: y };
+      const item = { ...this.placedNow(), z: ++this.maxZ };
+      this.placeDrag = null;
+      this.commit({ type: 'add', strokes: [item] });
+      return this.setSelection([item.id]);
+    }
+    const color = this.tools.ink[this.lastInkTool()].peek().color;
+    if (kind === 'table') {
+      const data = emptyTable(this.tableShape.rows, this.tableShape.cols, color, TABLE_TEXT_SIZE);
+      const { w, h } = tableSize(data);
+      const item: TableItem = { ...this.newItemBase(x, y, w, h), kind: 'table', data };
+      item.bbox = itemBBox(item);
+      this.commit({ type: 'add', strokes: [item] });
+      return this.setSelection([item.id]);
+    }
+    if (kind === 'text') {
+      const data: TextData = {
+        text: '',
+        font: 'sans',
+        size: TEXT_SIZE,
+        color,
+        bold: false,
+        italic: false,
+        code: false,
+      };
+      // the press marks where the first line starts, as in a document
+      const item: TextItem = {
+        ...this.newItemBase(
+          x - TEXT_PAD,
+          y - (TEXT_SIZE * LINE_HEIGHT) / 2 - TEXT_PAD,
+          DEFAULT_TEXT_W,
+          textBoxHeight(1, TEXT_SIZE),
+        ),
+        kind: 'text',
+        data,
+      };
+      item.bbox = itemBBox(item);
+      this.textHandler?.({ item, draft: true });
+    }
+  }
+
+  private newItemBase(x: number, y: number, w: number, h: number) {
+    return {
+      id: ulid(),
+      pageId: this.pageId,
+      w,
+      h,
+      transform: translate(x, y),
+      bbox: [0, 0, 0, 0] as BBox,
+      z: ++this.maxZ,
+      createdAt: Date.now(),
+    };
+  }
+
+  /** A one-finger tap: places what is armed, or opens the text box or table cell under it. */
+  private tapAt(clientX: number, clientY: number): void {
+    const r = this.layers.live.getBoundingClientRect();
+    const [x, y] = screenToPage(this.view, clientX - r.left, clientY - r.top);
+    if (this.placing.peek()) return this.placeAt(x, y);
+    const target = this.editableAt(x, y);
+    if (target) {
+      this.clearSelection();
+      this.textHandler?.(target);
+    }
+  }
+
+  /** The topmost text box or table cell at a page point. */
+  private editableAt(x: number, y: number): EditTarget | null {
+    let best: Item | null = null;
+    for (const id of this.grid.query([x - 1, y - 1, x + 1, y + 1])) {
+      const e = this.elements.get(id);
+      if (!e || !isItem(e) || e.kind === 'shape' || !itemHit(e, x, y, 0)) continue;
+      if (!best || e.z > best.z) best = e;
+    }
+    if (!best) return null;
+    if (best.kind === 'text') return { item: best, draft: false };
+    const [u, v] = applyPoint(invertMatrix(best.transform), x, y);
+    const cell = tableCellAt(best.data, u, v);
+    return cell ? { item: best, cell, draft: false } : null;
+  }
+
+  /** Open the editor on the one selected text box or table (its first cell). */
+  editSelection(): void {
+    const one = this.selected();
+    const it = one.length === 1 && isItem(one[0]!) ? one[0] : null;
+    if (!it || it.kind === 'shape') return;
+    this.clearSelection();
+    this.textHandler?.(
+      it.kind === 'text' ? { item: it, draft: false } : { item: it, cell: [0, 0], draft: false },
+    );
+  }
+
+  /** Whether the selection is one text box or table, which can be typed into. */
+  selectionEditable(): boolean {
+    const one = this.selected();
+    return one.length === 1 && isItem(one[0]!) && one[0].kind !== 'shape';
+  }
+
+  /** The one selected table, if exactly one table is selected. */
+  selectedTable(): TableItem | null {
+    const one = this.selected();
+    return one.length === 1 && isItem(one[0]!) && one[0].kind === 'table' ? one[0] : null;
+  }
+
+  /** Add a row at the bottom or a column at the right of the selected table, as one undo step. */
+  growTable(what: 'row' | 'col'): void {
+    const t = this.selectedTable();
+    if (!t) return;
+    const data = what === 'row' ? addRow(t.data, t.data.rows.length) : addCol(t.data, t.data.cols.length);
+    this.updateItem(t, { data, ...tableSize(data) });
+  }
+
+  /**
+   * Save an item's new data and box as one undo step. A draft (a text box not on the page yet)
+   * is added instead; returns the item as it now stands.
+   */
+  commitItem(prev: Item, next: { data: Item['data']; w: number; h: number }, draft: boolean): Item {
+    if (draft) {
+      const item = { ...prev, ...next, z: ++this.maxZ } as Item;
+      item.bbox = itemBBox(item);
+      this.commit({ type: 'add', strokes: [item] });
+      return item;
+    }
+    this.updateItem(prev, next);
+    return this.elements.get(prev.id) as Item;
+  }
+
+  /** Remove an item (an emptied text box) as one undo step. */
+  removeItem(item: Item): void {
+    const cur = this.elements.get(item.id);
+    if (cur) this.commit({ type: 'remove', strokes: [cur] });
+  }
+
+  /** The item as it stands now (after undo or redo it may have changed or gone). */
+  itemById(id: ID): Item | null {
+    const e = this.elements.get(id);
+    return e && isItem(e) ? e : null;
+  }
+
+  private updateItem(prev: Item, next: { data: Item['data']; w: number; h: number }): void {
+    this.commit({
+      type: 'style',
+      ids: [prev.id],
+      before: [{ data: prev.data, w: prev.w, h: prev.h }],
+      after: [next],
+    });
+  }
+
+  /** Stage CSS px from an item's local units: the view, then the item's own transform. */
+  itemScreenMatrix(item: Item): Matrix {
+    const z = this.view.zoom;
+    return compose([z, 0, 0, z, -this.view.x * z, -this.view.y * z], item.transform);
+  }
+
+  /** Where overlays such as the text editor go: over the canvas, under the toolbar. */
+  get overlayHost(): HTMLElement {
+    return this.stage;
+  }
+
+  // ---- table column borders --------------------------------------------------
+
+  /** A press on a column border of the one selected table starts resizing that column. */
+  private colDragStart(s: Sample): boolean {
+    const t = this.selectedTable();
+    if (!t) return false;
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    const [u, v] = applyPoint(invertMatrix(t.transform), x, y);
+    if (v < 0 || v > t.h) return false;
+    const col = colBorderAt(t.data, u, COL_GRAB_PX / this.view.zoom);
+    if (col === null) return false;
+    this.colDrag = { id: t.id, col, x0: u, width: t.data.cols[col]!, preview: t };
+    this.hidden.add(t.id);
+    this.tiles.invalidate(t.bbox);
+    this.selection.value = null;
+    this.inkDirty = this.liveDirty = true;
+    this.schedule();
+    return true;
+  }
+
+  private colDragMove(s: Sample): void {
+    const d = this.colDrag!;
+    const t = this.itemById(d.id) as TableItem | null;
+    if (!t) return;
+    const [x, y] = screenToPage(this.view, s.x, s.y);
+    const [u] = applyPoint(invertMatrix(t.transform), x, y);
+    const data = resizeCol(t.data, d.col, d.width + u - d.x0);
+    d.preview = { ...t, data, ...tableSize(data) };
+    this.liveDirty = true;
+    this.schedule();
+  }
+
+  private colDragEnd(): void {
+    const d = this.colDrag!;
+    this.colDrag = null;
+    this.unhide();
+    const t = this.itemById(d.id);
+    if (!t || t.kind !== 'table') return;
+    const ctx = this.layers.liveCtx;
+    const data = fitRows(d.preview.data, tableMeasure(ctx, d.preview.data));
+    if (data.cols[d.col] !== t.data.cols[d.col]) this.updateItem(t, { data, ...tableSize(data) });
+    else this.refreshSelection();
+  }
+
+  private drawColDrag(): void {
+    const { liveCtx, dpr } = this.layers;
+    const z = this.view.zoom * dpr;
+    liveCtx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
+    paintItem(liveCtx, this.colDrag!.preview, this.dark);
   }
 
   private drawPlacing(): void {
@@ -915,6 +1195,8 @@ export class Editor {
         return this.fit();
       case 'pan':
         return this.setView(panBy(this.view, g.dx, g.dy));
+      case 'tap':
+        return this.tapAt(g.x, g.y);
       case 'pinch': {
         const r = this.layers.live.getBoundingClientRect();
         return this.setView(zoomAt(this.view, g.cx - r.left, g.cy - r.top, g.factor));
@@ -949,6 +1231,7 @@ export class Editor {
     this.viewDirty = true;
     this.inkDirty = true;
     this.paperDirty = true;
+    this.viewVersion.value++;
     if (this.live || this.sel || this.lasso) this.liveDirty = true;
     if (this.sel || this.pasteAt) this.updateSelectionSignal();
     this.schedule();
@@ -1094,6 +1377,7 @@ export class Editor {
     if (this.erase) this.drawEraserCircle(this.erase.sx, this.erase.sy);
     else if (this.lasso) this.drawLasso(this.lasso);
     else if (this.placeDrag) this.drawPlacing();
+    else if (this.colDrag) this.drawColDrag();
     else if (this.sel) this.drawSelection();
     else if (this.live) this.drawLiveStroke(this.live);
     else if (this.hoverAt) this.drawHover(this.hoverAt);

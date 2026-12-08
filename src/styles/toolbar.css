@@ -714,3 +714,79 @@
   stroke-linejoin: round;
   stroke-linecap: round;
 }
+
+/* ---- typing into text boxes and table cells ------------------------------ */
+.item-editor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: 0 0;
+  box-sizing: border-box;
+  margin: 0;
+  border: 0;
+  border-radius: 4px;
+  outline: 1.5px solid var(--accent);
+  outline-offset: 0;
+  background: var(--paper);
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  z-index: 2;
+}
+
+.insert-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-2);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.insert-row:hover {
+  background: var(--raised);
+}
+.insert-row svg {
+  color: var(--text-2);
+}
+.insert-table {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.insert-table .insert-row {
+  flex: 1;
+}
+.insert-times {
+  color: var(--text-3);
+}
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-2);
+  background: var(--raised);
+}
+.stepper button {
+  width: 28px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.stepper button:disabled {
+  color: var(--text-3);
+  cursor: default;
+}
+.stepper output {
+  min-width: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}

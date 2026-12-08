@@ -1,6 +1,8 @@
 import type { Stroke } from '../model/types';
 import { isItem, type Element, type Item } from '../items/types';
 import { shapePaths } from '../items/shapes';
+import { paintText } from '../items/text';
+import { paintTable } from '../items/table';
 import { displayColor } from '../tools/palette';
 import { outlinePath } from './outline';
 
@@ -32,7 +34,8 @@ export function paintElements(ctx: Ctx, elements: Element[], dark: boolean): voi
 
 /** Paint one item. Outlines are traced in page space so a stretched box keeps an even line. */
 export function paintItem(ctx: Ctx, item: Item, dark: boolean): void {
-  if (item.kind !== 'shape') return; // text and tables are painted by their own layout (task 5)
+  if (item.kind === 'text') return paintText(ctx, item, dark);
+  if (item.kind === 'table') return paintTable(ctx, item, dark);
   const d = item.data;
   const { outline, closed, heads } = shapePaths(d, item.w, item.h, item.transform);
   const color = displayColor(d.color, dark);

@@ -4,6 +4,40 @@ import { arrowHead, SHAPE_KINDS, SHAPE_LABELS } from '../items/shapes';
 import type { Fill, ShapeKind } from '../items/types';
 import { el, segmented } from './controls';
 import { closePopover } from './popover';
+import { MAX_COLS, MAX_ROWS } from '../items/table';
+import { createElement, Table2, Type, type IconNode } from 'lucide';
+
+const icon = (node: IconNode) =>
+  createElement(node, { width: 18, height: 18, 'stroke-width': 1.5, 'aria-hidden': 'true' });
+
+/** A number between min and max with − and + buttons. */
+function stepper(label: string, value: number, min: number, max: number, onChange: (v: number) => void) {
+  const root = el('span', 'stepper');
+  root.setAttribute('role', 'group');
+  root.setAttribute('aria-label', label);
+  const out = el('output', '', String(value));
+  out.setAttribute('aria-live', 'polite');
+  const step = (d: number) => {
+    value = Math.min(max, Math.max(min, value + d));
+    out.textContent = String(value);
+    less.disabled = value <= min;
+    more.disabled = value >= max;
+    onChange(value);
+  };
+  const less = el('button', '', '−');
+  const more = el('button', '', '+');
+  for (const [b, d, name] of [
+    [less, -1, 'Fewer'],
+    [more, 1, 'More'],
+  ] as const) {
+    b.type = 'button';
+    b.setAttribute('aria-label', `${name} ${label.toLowerCase()}`);
+    b.addEventListener('click', () => step(d));
+  }
+  step(0);
+  root.append(less, out, more);
+  return root;
+}
 
 const ns = 'http://www.w3.org/2000/svg';
 const [ICON_W, ICON_H, PAD] = [22, 16, 3];
@@ -40,12 +74,37 @@ export function shapeIcon(kind: ShapeKind): SVGSVGElement {
 }
 
 /**
- * The Insert popover. Choosing a shape arms the canvas: the next press and drag draws it.
- * Text, tables, diagrams and the ruler join this menu as they are built.
+ * The Insert popover: a text box, a table (rows × columns), or a shape. Choosing one arms the
+ * canvas: the next pen press (or finger tap) places it. Diagrams and the ruler join as they land.
  */
 export function insertOptions(editor: Editor): HTMLElement {
   const tools = editor.tools;
   const root = el('div', 'opts insert-menu');
+  const textBtn = el('button', 'insert-row', 'Text');
+  textBtn.type = 'button';
+  textBtn.prepend(icon(Type));
+  textBtn.addEventListener('click', () => {
+    closePopover();
+    editor.beginPlace('text');
+  });
+
+  // a table: rows × columns, then tap where it goes
+  const size = { rows: 3, cols: 3 };
+  const tableRow = el('div', 'insert-table');
+  const tableBtn = el('button', 'insert-row', 'Table');
+  tableBtn.type = 'button';
+  tableBtn.prepend(icon(Table2));
+  tableBtn.addEventListener('click', () => {
+    closePopover();
+    editor.beginPlace('table', { ...size });
+  });
+  tableRow.append(
+    tableBtn,
+    stepper('Rows', size.rows, 1, MAX_ROWS, (v) => (size.rows = v)),
+    el('span', 'insert-times', '×'),
+    stepper('Columns', size.cols, 1, MAX_COLS, (v) => (size.cols = v)),
+  );
+
   const label = el('span', 'opt-label', 'Shapes');
   const grid = el('div', 'shape-choices');
   grid.setAttribute('role', 'group');
@@ -74,6 +133,6 @@ export function insertOptions(editor: Editor): HTMLElement {
     tools.shape.peek().fill,
     (f) => (tools.shape.value = { ...tools.shape.peek(), fill: f }),
   );
-  root.append(label, grid, el('span', 'opt-label', 'Fill'), fill);
+  root.append(textBtn, tableRow, label, grid, el('span', 'opt-label', 'Fill'), fill);
   return root;
 }

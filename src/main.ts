@@ -8,6 +8,7 @@ import { Editor } from './editor/editor';
 import { mountToolbar } from './ui/toolbar';
 import { mountSelectionBar } from './ui/selectionBar';
 import { mountHoldRing } from './ui/holdRing';
+import { mountTextEditor } from './ui/textEditor';
 import type { PaperSpec } from './canvas/paper';
 import { debugEnabled, mountEventLog } from './app/eventlog';
 import { openInkpadDB } from './storage/db';
@@ -102,6 +103,7 @@ async function boot(): Promise<void> {
   mountToolbar(app, editor, saveStatus);
   mountSelectionBar(editor);
   mountHoldRing(editor);
+  mountTextEditor(editor);
   if (debug) mountEventLog(document.body, __INKPAD_BUILD__);
   app.dataset.ready = 'true';
 }
