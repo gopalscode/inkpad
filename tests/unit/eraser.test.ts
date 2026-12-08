@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest';
+import { eraseHits, eraserRadius, splitStroke } from '../../src/tools/eraser';
+import { History } from '../../src/model/history';
+import { strokeBBox, type Stroke } from '../../src/model/types';
+
+/** Horizontal stroke from x=0 to x=100 at y, 11 points. */
+function hline(id: string, y = 0, size = 2): Stroke {
+  const n = 11;
+  const points = new Float32Array(n * 4);
+  for (let i = 0; i < n; i++) points.set([i * 10, y, 0.5, i * 10], i * 4);
+  return {
+    id,
+    pageId: 'p',
+    tool: 'pen',
+    pen: 'ballpoint',
+    color: '#000',
+    size,
+    opacity: 1,
+    points,
+    bbox: strokeBBox(points, size),
+    z: 1,
+    createdAt: 0,
+  };
+}
+
+const xs = (s: Stroke) => Array.from(s.points).filter((_, i) => i % 4 === 0);
+
+describe('eraseHits', () => {
+  it('returns only strokes the eraser path touches', () => {
+    const a = hline('a', 0);
+    const b = hline('b', 100);
+    expect(eraseHits([a, b], [50, -20, 50, 20], 4)).toEqual(['a']);
+  });
+
+  it('accounts for the stroke width', () => {
+    const thick = hline('t', 0, 12);
+    expect(eraseHits([thick], [50, 9, 60, 9], 3)).toEqual(['t']);
+    expect(eraseHits([hline('n', 0, 1)], [50, 9, 60, 9], 3)).toEqual([]);
+  });
+
+  it('a single-point eraser tap hits a dot', () => {
+    const dot = { ...hline('d'), points: new Float32Array([5, 5, 0.5, 0]) };
+    expect(eraseHits([dot], [6, 6], 3)).toEqual(['d']);
+  });
+});
+
+describe('splitStroke (partial eraser)', () => {
+  it('erasing the start leaves one fragment', () => {
+    const f = splitStroke(hline('s'), [0, -10, 0, 10], 8);
+    expect(f).toHaveLength(1);
+    expect(Math.min(...xs(f[0]!))).toBeGreaterThan(5);
+  });
+
+  it('erasing the end leaves one fragment', () => {
+    const f = splitStroke(hline('s'), [100, -10, 100, 10], 8);
+    expect(f).toHaveLength(1);
+    expect(Math.max(...xs(f[0]!))).toBeLessThan(95);
+  });
+
+  it('erasing the middle leaves two fragments with new ids', () => {
+    const s = hline('s');
+    const f = splitStroke(s, [50, -10, 50, 10], 8);
+    expect(f).toHaveLength(2);
+    expect(f.every((p) => p.id !== s.id)).toBe(true);
+    expect(Math.max(...xs(f[0]!))).toBeLessThan(45);
+    expect(Math.min(...xs(f[1]!))).toBeGreaterThan(55);
+  });
+
+  it('erasing the whole stroke leaves nothing', () => {
+    expect(splitStroke(hline('s'), [-10, 0, 110, 0], 8)).toEqual([]);
+  });
+
+  it('a stroke the eraser misses comes back unchanged', () => {
+    const s = hline('s');
+    expect(splitStroke(s, [50, 50, 60, 50], 4)).toEqual([s]);
+  });
+
+  it('never produces fragments with fewer than 2 points', () => {
+    const s = hline('s');
+    const path: number[] = [];
+    for (let x = 5; x <= 95; x += 20) path.push(x, -10, x, 10, x + 2, -10);
+    for (const f of splitStroke(s, path, 3)) expect(f.points.length / 4).toBeGreaterThanOrEqual(2);
+  });
+
+  it('fragments keep style and get recomputed bboxes', () => {
+    const s = { ...hline('s'), color: '#d14b3c', pen: 'fountain' as const };
+    const [a] = splitStroke(s, [100, -10, 100, 10], 8);
+    expect(a).toMatchObject({ color: '#d14b3c', pen: 'fountain', pageId: 'p', z: 1 });
+    expect(a!.bbox[2]).toBeLessThan(s.bbox[2]);
+  });
+
+  it('undo of the resulting replace restores the original', () => {
+    const s = hline('s');
+    const frags = splitStroke(s, [50, -10, 50, 10], 8);
+    const h = new History();
+    h.push({ type: 'replace', removed: [s], added: frags });
+    expect(h.undo()).toEqual({ type: 'replace', removed: frags, added: [s] });
+  });
+});
+
+describe('eraserRadius', () => {
+  it('converts a screen diameter to page units at the current zoom', () => {
+    expect(eraserRadius(16, 1)).toBe(8);
+    expect(eraserRadius(16, 2)).toBe(4);
+    expect(eraserRadius(16, 0.5)).toBe(16);
+  });
+});
