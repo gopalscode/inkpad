@@ -233,3 +233,18 @@ describe('PageRepo recovery', () => {
     expect((await db.get('notebooks', notebookId))!.pageOrder.filter((p) => p === 'extra')).toHaveLength(1);
   });
 });
+
+describe('tool settings', () => {
+  it('round-trips through the settings store', async () => {
+    const repo = new PageRepo(db, () => {});
+    expect(await repo.loadTools()).toBeNull();
+    await repo.saveTools({ tool: 'highlighter' });
+    expect(await repo.loadTools()).toEqual({ tool: 'highlighter' });
+  });
+
+  it('is a no-op without a database', async () => {
+    const repo = new PageRepo(null, () => {});
+    await expect(repo.saveTools({ tool: 'eraser' })).resolves.toBeUndefined();
+    await expect(repo.loadTools()).resolves.toBeNull();
+  });
+});

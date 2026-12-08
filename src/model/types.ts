@@ -26,7 +26,8 @@ export interface ViewState {
   x: number;
   y: number;
   zoom: number;
-  pen: PenKind;
+  /** M1 only; the selected tool now lives in the 'tools' setting. */
+  pen?: PenKind;
 }
 
 export type Command =

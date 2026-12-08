@@ -1,11 +1,15 @@
 import { getStroke } from 'perfect-freehand';
 import { POINT_STRIDE, strokeBBox, type BBox, type ID, type Stroke } from '../model/types';
-import { toFreehandOptions } from './pens';
+import { highlighterOptions, toFreehandOptions } from './pens';
 
 export function strokeOutline(stroke: Stroke, last = true): number[][] {
   const pts: number[][] = [];
   const src = stroke.points;
   for (let i = 0; i < src.length; i += POINT_STRIDE) pts.push([src[i]!, src[i + 1]!, src[i + 2]!]);
+  if (stroke.tool === 'highlighter') {
+    for (const p of pts) p[2] = 0.5;
+    return getStroke(pts, highlighterOptions(stroke.size, last));
+  }
   const opts = toFreehandOptions(stroke.pen, stroke.size, last);
   if (pts.length <= 2) {
     // a tap: tapers would shrink it to nothing, so draw a round dot at full size

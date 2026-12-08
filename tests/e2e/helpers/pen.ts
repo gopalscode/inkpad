@@ -146,11 +146,14 @@ export function line(
 
 type Hook = {
   strokeCount(): number;
-  strokes(): { id: string; pen: string; points: number[] }[];
+  strokes(): { id: string; tool: string; pen: string; color: string; opacity: number; points: number[] }[];
   outline(id: string): number[][] | null;
   view(): { x: number; y: number; zoom: number };
   flush(): Promise<void>;
   setPen(p: string): void;
+  setTool(t: string): void;
+  tool(): string;
+  setInk(t: string, patch: { color?: string; size?: number; opacity?: number }): void;
 };
 
 export const count = (page: Page) =>

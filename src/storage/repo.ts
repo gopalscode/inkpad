@@ -21,6 +21,7 @@ export interface PageRepoOptions {
 }
 
 const VIEW_KEY = 'view';
+const TOOLS_KEY = 'tools';
 const MAX_BACKOFF_MS = 30_000;
 
 function isConnectionError(err: unknown): boolean {
@@ -269,6 +270,23 @@ export class PageRepo {
     } catch {
       /* the next save or a reconnect will write it */
     }
+  }
+
+  /** Tool picker settings (ToolState.toJSON). Best effort, like the view. */
+  async saveTools(v: unknown): Promise<void> {
+    if (!this.db) return;
+    try {
+      await this.db.put('settings', { key: TOOLS_KEY, value: v });
+    } catch {
+      /* the next change writes it again */
+    }
+  }
+
+  /** Raw stored value; ToolState.fromJSON validates it. */
+  async loadTools(): Promise<unknown> {
+    if (!this.db) return null;
+    const rec = await this.db.get('settings', TOOLS_KEY);
+    return rec?.value ?? null;
   }
 
   async loadView(): Promise<ViewState | null> {

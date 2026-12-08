@@ -4,15 +4,13 @@ import { SpatialGrid } from '../canvas/grid';
 import { createLayers, type Layers } from '../canvas/layers';
 import { TileCache } from '../canvas/tiles';
 import { panBy, screenToPage, zoomAt, type View } from '../canvas/viewport';
-import {
-  cachedOutline,
-  dropOutline,
-  inkBBox,
-  outlinePath,
-  outlineToPath,
-  strokeOutline,
-} from '../ink/outline';
-import { capturePressure, PEN_PRESETS } from '../ink/pens';
+import { cachedOutline, dropOutline, inkBBox, outlineToPath, strokeOutline } from '../ink/outline';
+import { capturePressure } from '../ink/pens';
+import { paintStrokes } from '../ink/paint';
+import { HoldDetector } from '../input/hold';
+import { displayColor } from '../tools/palette';
+import { INK_TOOLS, type InkToolId, type ToolState } from '../tools/state';
+import { straightLine } from '../tools/straighten';
 import type { GestureEvent } from '../input/gestures';
 import { PointerRouter, type Sample } from '../input/router';
 import { suppressSystemGestures } from '../input/suppress';
@@ -25,7 +23,7 @@ export interface EditorInit {
   notebookId: ID;
   pageId: ID;
   view: View;
-  pen: PenKind;
+  tools: ToolState;
   strokes: Stroke[];
   history: { entries: Command[]; cursor: number };
 }
@@ -35,11 +33,18 @@ const TILE_BUDGET_BYTES = 96 * 1024 * 1024;
 /** A fit this soon after a gesture undo is the second tap of a double tap. */
 const FIT_REVERTS_UNDO_MS = 400;
 const VIEW_SAVE_MS = 2000;
+/** Highlighter: hold still this long while drawing and the line straightens (as in Apple Notes). */
+const STRAIGHTEN_HOLD_MS = 400;
 
 interface LiveStroke {
+  tool: InkToolId;
   pen: PenKind;
   size: number;
   color: string;
+  opacity: number;
+  /** Highlighter only: detects the hold, and true once the line has been straightened. */
+  hold: HoldDetector | null;
+  straight: boolean;
   points: number[]; // page units: x, y, p, t
   t0: number;
   /** Screen-space velocity of the last segment, px/ms, for the one-frame prediction. */
@@ -49,18 +54,10 @@ interface LiveStroke {
 }
 
 export class Editor {
-  readonly pen = signal<PenKind>('ballpoint');
-  readonly size = signal<number>(PEN_PRESETS.ballpoint.sizes[1]);
+  readonly tools: ToolState;
   readonly canUndo = signal(false);
   readonly canRedo = signal(false);
   readonly zoom = signal(1);
-  /** Per-pen size memory (brief §2.7). */
-  private sizes: Record<PenKind, number> = {
-    ballpoint: PEN_PRESETS.ballpoint.sizes[1],
-    fountain: PEN_PRESETS.fountain.sizes[2],
-    brush: PEN_PRESETS.brush.sizes[2],
-    mono: PEN_PRESETS.mono.sizes[1],
-  };
 
   private layers: Layers;
   private stage: HTMLElement;
@@ -74,6 +71,7 @@ export class Editor {
   private view: View;
   private maxZ = 0;
   private live: LiveStroke | null = null;
+  private straightenTimer: ReturnType<typeof setTimeout> | null = null;
   private inkDirty = true;
   private paperDirty = true;
   private colorScheme = matchMedia('(prefers-color-scheme: dark)');
@@ -93,6 +91,7 @@ export class Editor {
   ) {
     this.notebookId = init.notebookId;
     this.pageId = init.pageId;
+    this.tools = init.tools;
     this.view = { ...init.view };
     this.zoom.value = this.view.zoom;
     this.history = new History(init.history.entries, init.history.cursor);
@@ -119,7 +118,6 @@ export class Editor {
       this.opts,
     );
 
-    this.setPen(init.pen);
     this.resizeObserver = new ResizeObserver(() => {
       const dprBefore = this.layers.dpr;
       if (this.layers.resize()) {
@@ -155,15 +153,14 @@ export class Editor {
 
   // ---- tools -------------------------------------------------------------
 
-  setPen(p: PenKind): void {
-    this.pen.value = p;
-    this.size.value = this.sizes[p];
-    this.viewDirty = true;
+  /** The ink tool in use, or null when the eraser, lasso or laser is selected. */
+  private inkTool(): InkToolId | null {
+    const t = this.tools.tool.peek();
+    return (INK_TOOLS as string[]).includes(t) ? (t as InkToolId) : null;
   }
 
-  setSize(s: number): void {
-    this.sizes[this.pen.value] = s;
-    this.size.value = s;
+  private get dark(): boolean {
+    return this.colorScheme.matches;
   }
 
   undo(): boolean {
@@ -178,10 +175,6 @@ export class Editor {
   }
 
   // ---- strokes -----------------------------------------------------------
-
-  private inkColor(): string {
-    return getComputedStyle(document.documentElement).getPropertyValue('--ink-default').trim() || '#1a1c1f';
-  }
 
   private pushSample(s: Sample): void {
     const live = this.live!;
@@ -203,10 +196,18 @@ export class Editor {
   }
 
   private strokeStart(s: Sample): void {
+    const tool = this.inkTool();
+    if (!tool) return; // eraser, lasso and laser arrive in later tasks
+    const ink = this.tools.ink[tool].peek();
+    const highlighter = tool === 'highlighter';
     this.live = {
-      pen: this.pen.value,
-      size: this.size.value,
-      color: this.inkColor(),
+      tool,
+      pen: highlighter ? 'mono' : tool,
+      size: ink.size,
+      color: ink.color,
+      opacity: ink.opacity,
+      hold: highlighter ? new HoldDetector({ holdMs: STRAIGHTEN_HOLD_MS, anywhere: true }) : null,
+      straight: false,
       points: [],
       t0: s.t,
       vx: 0,
@@ -214,30 +215,62 @@ export class Editor {
       lastT: s.t,
     };
     this.pushSample(s);
+    if (this.live.hold) {
+      this.live.hold.down(s);
+      this.armStraighten();
+    }
     this.liveDirty = true;
     this.schedule();
   }
 
   private strokeMove(samples: Sample[]): void {
-    if (!this.live) return;
-    for (const s of samples) this.pushSample(s);
+    const live = this.live;
+    if (!live) return;
+    for (const s of samples) {
+      this.pushSample(s);
+      live.hold?.move(s);
+    }
+    // once straightened the line follows the pen from its start point
+    if (live.straight) live.points = straightLine(live.points);
+    else if (live.hold) this.armStraighten();
     this.liveDirty = true;
     this.schedule();
+  }
+
+  private armStraighten(): void {
+    if (this.straightenTimer) clearTimeout(this.straightenTimer);
+    const hold = this.live?.hold;
+    if (!hold) return;
+    this.straightenTimer = setTimeout(() => {
+      this.straightenTimer = null;
+      const live = this.live;
+      if (!live || live.hold !== hold || !hold.fire()) return;
+      live.straight = true;
+      live.points = straightLine(live.points);
+      this.liveDirty = true;
+      this.schedule();
+    }, hold.remaining());
+  }
+
+  private stopStraighten(): void {
+    if (this.straightenTimer) clearTimeout(this.straightenTimer);
+    this.straightenTimer = null;
   }
 
   private strokeEnd(): void {
     const live = this.live;
     this.live = null;
+    this.stopStraighten();
     if (!live || live.points.length === 0) return this.clearLive();
     const points = new Float32Array(live.points);
     const stroke: Stroke = {
       id: ulid(),
       pageId: this.pageId,
-      tool: 'pen',
+      tool: live.tool === 'highlighter' ? 'highlighter' : 'pen',
       pen: live.pen,
       color: live.color,
       size: live.size,
-      opacity: 1,
+      opacity: live.opacity,
       points,
       bbox: [0, 0, 0, 0],
       z: ++this.maxZ,
@@ -251,14 +284,17 @@ export class Editor {
     this.repo.apply(this.pageId, cmd, this.history.persistable());
     this.addToMemory(stroke);
     this.syncUndoState();
-    // handoff: paint into the clean tiles and present them, then clear live, in this same frame
-    this.tiles.drawStrokeNow(stroke);
+    // handoff: paint into the clean tiles and present them, then clear live, in this same frame.
+    // A highlighter belongs beneath existing ink, so its tiles are rebuilt instead of painted over.
+    if (stroke.tool === 'highlighter') this.tiles.invalidate(stroke.bbox);
+    else this.tiles.drawStrokeNow(stroke);
     this.renderInk();
     this.clearLive();
   }
 
   private strokeCancel(): void {
     this.live = null;
+    this.stopStraighten();
     this.clearLive();
   }
 
@@ -359,7 +395,6 @@ export class Editor {
       x: this.view.x,
       y: this.view.y,
       zoom: this.view.zoom,
-      pen: this.pen.value,
     });
   }
 
@@ -387,13 +422,7 @@ export class Editor {
           const s = this.strokes.get(id);
           if (s) list.push(s);
         }
-        list.sort((a, b) => a.z - b.z);
-        for (const s of list) {
-          ctx.globalAlpha = s.opacity;
-          ctx.fillStyle = s.color;
-          ctx.fill(outlinePath(s));
-        }
-        ctx.globalAlpha = 1;
+        paintStrokes(ctx, list, this.dark);
       },
     });
     this.inkDirty = true;
@@ -412,6 +441,9 @@ export class Editor {
 
   private onSchemeChange = (): void => {
     this.paperDirty = true;
+    // default ink changes shade with the theme
+    this.tiles.invalidateAll();
+    this.inkDirty = true;
     this.schedule();
   };
 
@@ -468,11 +500,18 @@ export class Editor {
       const z = this.view.zoom;
       pts.push(pts[n - 4]! + (l.vx * 16) / z, pts[n - 3]! + (l.vy * 16) / z, pts[n - 2]!, pts[n - 1]! + 16);
     }
-    const temp = { pen: l.pen, size: l.size, points: new Float32Array(pts) } as Stroke;
+    const temp = {
+      tool: l.tool === 'highlighter' ? 'highlighter' : 'pen',
+      pen: l.pen,
+      size: l.size,
+      points: new Float32Array(pts),
+    } as Stroke;
     const z = this.view.zoom * dpr;
     liveCtx.setTransform(z, 0, 0, z, -this.view.x * z, -this.view.y * z);
-    liveCtx.fillStyle = l.color;
+    liveCtx.globalAlpha = l.opacity;
+    liveCtx.fillStyle = displayColor(l.color, this.dark);
     liveCtx.fill(outlineToPath(strokeOutline(temp, false)));
+    liveCtx.globalAlpha = 1;
   }
 
   // ---- e2e -----------------------------------------------------------------
@@ -481,7 +520,15 @@ export class Editor {
     (window as unknown as { __inkpad: unknown }).__inkpad = {
       strokeCount: () => this.strokes.size,
       strokes: () =>
-        [...this.strokes.values()].map((s) => ({ id: s.id, pen: s.pen, points: Array.from(s.points) })),
+        [...this.strokes.values()].map((s) => ({
+          id: s.id,
+          tool: s.tool,
+          pen: s.pen,
+          color: s.color,
+          opacity: s.opacity,
+          z: s.z,
+          points: Array.from(s.points),
+        })),
       outline: (id: ID) => {
         const s = this.strokes.get(id);
         return s ? cachedOutline(s) : null;
@@ -489,7 +536,10 @@ export class Editor {
       view: () => ({ ...this.view }),
       saveStatus: () => this.opts.saveStatus.peek(),
       flush: () => this.repo.flush(),
-      setPen: (p: PenKind) => this.setPen(p),
+      setPen: (p: PenKind) => this.tools.select(p),
+      setTool: (t: Parameters<ToolState['select']>[0]) => this.tools.select(t),
+      tool: () => this.tools.tool.peek(),
+      setInk: (t: InkToolId, patch: Parameters<ToolState['setInk']>[1]) => this.tools.setInk(t, patch),
     };
   }
 }

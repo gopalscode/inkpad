@@ -3,6 +3,7 @@ import { penArt } from './penArt';
 import { effect, type Signal } from '../app/signal';
 import type { Editor } from '../editor/editor';
 import { PEN_ORDER, PEN_PRESETS } from '../ink/pens';
+import { INK_TOOLS, inkSizes, type InkToolId } from '../tools/state';
 import type { PenKind } from '../model/types';
 import type { SaveStatus } from '../storage/repo';
 
@@ -23,6 +24,10 @@ function button(label: string, child: Node, onClick: () => void, extraClass = ''
 
 /** Top bar: pens in the centre, size, undo/redo and the save state. */
 export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Signal<SaveStatus>): () => void {
+  const activeInk = (): InkToolId | null => {
+    const t = editor.tools.tool.value;
+    return (INK_TOOLS as string[]).includes(t) ? (t as InkToolId) : null;
+  };
   const bar = document.createElement('header');
   bar.className = 'toolbar';
   bar.setAttribute('role', 'toolbar');
@@ -42,7 +47,7 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   tray.className = 'pen-tray';
   center.appendChild(tray);
   for (const p of PEN_ORDER) {
-    const b = button(PEN_PRESETS[p].label, penArt(p), () => editor.setPen(p), 'tb-pen');
+    const b = button(PEN_PRESETS[p].label, penArt(p), () => editor.tools.select(p), 'tb-pen');
     b.dataset.pen = p;
     penButtons.set(p, b);
     tray.appendChild(b);
@@ -68,7 +73,10 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
   slider.type = 'range';
   slider.step = '0.5';
   slider.setAttribute('aria-label', 'Pen size');
-  slider.addEventListener('input', () => editor.setSize(Number(slider.value)));
+  slider.addEventListener('input', () => {
+    const t = activeInk();
+    if (t) editor.tools.setInk(t, { size: Number(slider.value) });
+  });
   pop.append(presets, slider);
   center.appendChild(pop);
 
@@ -99,18 +107,21 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
 
   const stops = [
     effect(() => {
-      const current = editor.pen.value;
+      const current = editor.tools.tool.value;
       for (const [p, b] of penButtons) b.setAttribute('aria-pressed', String(p === current));
-      const sizes = PEN_PRESETS[current].sizes;
-      slider.min = String(sizes[0] / 2);
-      slider.max = String(sizes[4] * 2);
+      const ink = activeInk();
+      sizeBtn.hidden = !ink;
+      if (!ink) return;
+      const sizes = inkSizes(ink);
+      slider.min = String(sizes[0]! / 2);
+      slider.max = String(sizes.at(-1)! * 2);
       presets.replaceChildren(
         ...sizes.map((s, i) => {
           const d = document.createElement('span');
           d.className = 'size-dot';
           d.style.setProperty('--d', `${Math.min(4 + s * 1.6, 26)}px`);
           const b = button(`Size ${i + 1}`, d, () => {
-            editor.setSize(s);
+            editor.tools.setInk(ink, { size: s });
             togglePopover(false);
           });
           b.dataset.size = String(s);
@@ -119,7 +130,9 @@ export function mountToolbar(host: HTMLElement, editor: Editor, saveStatus: Sign
       );
     }),
     effect(() => {
-      const s = editor.size.value;
+      const ink = activeInk();
+      if (!ink) return;
+      const s = editor.tools.ink[ink].value.size;
       slider.value = String(s);
       dot.style.setProperty('--d', `${Math.min(4 + s * 1.6, 26)}px`);
       for (const b of presets.querySelectorAll<HTMLButtonElement>('button'))

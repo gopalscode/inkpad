@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hexToHsb, hsbToHex, isHex, PALETTE, pushRecent } from '../../src/tools/palette';
+import { hexToHsb, hsbToHex, isHex, PALETTE, pushRecent, displayColor } from '../../src/tools/palette';
 
 describe('palette', () => {
   it('has 12 distinct valid colours', () => {
@@ -30,5 +30,19 @@ describe('palette', () => {
     r = pushRecent(r, '#000005');
     expect(r[0]).toBe('#000005');
     expect(r.filter((c) => c === '#000005')).toHaveLength(1);
+  });
+});
+
+describe('displayColor', () => {
+  it('swaps default graphite ink for light ink on dark paper, both ways', () => {
+    expect(displayColor('#1d1b19', true)).toBe('#ebe6dc');
+    expect(displayColor('#1d1b19', false)).toBe('#1d1b19');
+    // M1 stored the dark-mode default as drawn; it reads as graphite on light paper
+    expect(displayColor('#ebe6dc', false)).toBe('#1d1b19');
+  });
+
+  it('leaves every other colour, chalk included, exactly as chosen', () => {
+    expect(displayColor('#f4f1ea', false)).toBe('#f4f1ea');
+    expect(displayColor('#d14b3c', true)).toBe('#d14b3c');
   });
 });

@@ -106,3 +106,25 @@ describe('brush dot', () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(s.size * 0.5);
   });
 });
+
+describe('highlighter outline', () => {
+  // built from a pressure pen: the highlighter look must come from tool, not pen
+  const hl = () => ({ ...ramp('fountain', 101, 'hl-flat'), tool: 'highlighter' as const, size: 16 });
+
+  it('is flat: the same width at light and full pressure', () => {
+    const o = strokeOutline(hl());
+    // a flat line's outline has a point only every ~10 units, so measure over a wider window
+    const widthNear = (x: number) => {
+      const ys = o.filter(([px]) => Math.abs(px! - x) < 8).map(([, y]) => y!);
+      return Math.max(...ys) - Math.min(...ys);
+    };
+    expect(widthNear(20)).toBeCloseTo(16, 0);
+    expect(widthNear(80)).toBeCloseTo(16, 0);
+  });
+
+  it('has flat chisel ends instead of round caps', () => {
+    const xs = strokeOutline(hl()).map(([x]) => x!);
+    expect(Math.min(...xs)).toBeGreaterThan(-2);
+    expect(Math.max(...xs)).toBeLessThan(102);
+  });
+});

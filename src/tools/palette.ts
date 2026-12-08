@@ -52,3 +52,15 @@ export function hsbToHex(h: number, s: number, b: number): string {
       .padStart(2, '0');
   return `#${to(f(5))}${to(f(3))}${to(f(1))}`;
 }
+
+/** The default ink: graphite on light paper, shown as light ink on dark paper (as in Apple Notes). */
+export const DEFAULT_INK = '#1d1b19';
+/** How the default ink looks on dark paper; M1 stored this value for strokes drawn in dark mode. */
+export const DEFAULT_INK_DARK = '#ebe6dc';
+
+/** The colour to paint for a stored colour. Only the default ink adapts; every chosen colour stays. */
+export function displayColor(color: string, dark: boolean): string {
+  const c = color.toLowerCase();
+  if (c === DEFAULT_INK || c === DEFAULT_INK_DARK) return dark ? DEFAULT_INK_DARK : DEFAULT_INK;
+  return color;
+}
