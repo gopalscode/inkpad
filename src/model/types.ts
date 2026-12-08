@@ -1,0 +1,52 @@
+export type ID = string;
+export type PenKind = 'ballpoint' | 'fountain' | 'brush' | 'mono';
+export type BBox = [minX: number, minY: number, maxX: number, maxY: number];
+
+/** Points are interleaved x, y, pressure, time (ms since stroke start), stride 4, in page units. */
+export const POINT_STRIDE = 4;
+
+export interface Stroke {
+  id: ID;
+  pageId: ID;
+  tool: 'pen' | 'highlighter';
+  pen: PenKind;
+  color: string;
+  size: number;
+  opacity: number;
+  points: Float32Array;
+  bbox: BBox;
+  z: number;
+  audioOffsetMs?: number;
+  createdAt: number;
+}
+
+export interface ViewState {
+  notebookId: ID;
+  pageId: ID;
+  x: number;
+  y: number;
+  zoom: number;
+  pen: PenKind;
+}
+
+export type Command =
+  | { type: 'add'; strokes: Stroke[] }
+  | { type: 'remove'; strokes: Stroke[] }
+  | { type: 'replace'; removed: Stroke[]; added: Stroke[] };
+
+export function strokeBBox(points: Float32Array, size: number): BBox {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i += POINT_STRIDE) {
+    const x = points[i]!;
+    const y = points[i + 1]!;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  }
+  const pad = size / 2;
+  return [minX - pad, minY - pad, maxX + pad, maxY + pad];
+}

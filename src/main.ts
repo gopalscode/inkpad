@@ -1,0 +1,66 @@
+import './styles/tokens.css';
+import './styles/base.css';
+import './styles/toolbar.css';
+import { signal } from './app/signal';
+import { parseRoute } from './app/route';
+import { Editor } from './editor/editor';
+import { mountToolbar } from './ui/toolbar';
+import { openInkpadDB } from './storage/db';
+import { PageRepo, type PersistedHistory, type SaveStatus } from './storage/repo';
+import { openWithTimeout } from './storage/open';
+import { ulid } from './model/ulid';
+import type { Stroke } from './model/types';
+
+async function boot(): Promise<void> {
+  const app = document.getElementById('app')!;
+  const route = parseRoute(location.search);
+  const db = await openWithTimeout(() => openInkpadDB());
+  // No storage (private mode, blocked upgrade, quota): still let people write, marked "Not saved",
+  // and keep trying to reconnect. Once it opens, the page is created and queued strokes replay.
+  const saveStatus = signal<SaveStatus>(db ? 'saved' : 'error');
+  const ids = { notebookId: route.n ?? ulid(), pageId: route.p ?? ulid() };
+  const repo = new PageRepo(db, (s) => (saveStatus.value = s), {
+    reopen: () => openInkpadDB(),
+    onReconnect: (r) => r.ensurePage(ids.notebookId, ids.pageId),
+  });
+
+  let restore: Awaited<ReturnType<PageRepo['loadView']>> = null;
+  let strokes: Stroke[] = [];
+  let history: PersistedHistory = { entries: [], cursor: 0 };
+  if (db) {
+    const def = await repo.ensureDefaultNotebook();
+    const saved = await repo.loadView();
+    ids.pageId = route.p ?? saved?.pageId ?? def.pageId;
+    ids.notebookId = route.n ?? saved?.notebookId ?? def.notebookId;
+    restore = saved && saved.pageId === ids.pageId ? saved : null;
+    [strokes, history] = await Promise.all([repo.loadStrokes(ids.pageId), repo.loadHistory(ids.pageId)]);
+  }
+  const { notebookId, pageId } = ids;
+
+  const editor = new Editor(
+    app,
+    repo,
+    {
+      notebookId,
+      pageId,
+      view: restore ? { x: restore.x, y: restore.y, zoom: restore.zoom } : { x: 0, y: 0, zoom: 1 },
+      pen: restore?.pen ?? 'ballpoint',
+      strokes,
+      history,
+    },
+    { drawWithFinger: () => false, saveStatus },
+  );
+  mountToolbar(app, editor, saveStatus);
+  app.dataset.ready = 'true';
+}
+
+boot().catch((err: unknown) => {
+  console.error('[inkpad] failed to start', err);
+  const app = document.getElementById('app');
+  if (app) {
+    const p = document.createElement('p');
+    p.className = 'boot-error';
+    p.textContent = 'Inkpad could not open its storage. Close other Inkpad tabs and reopen the app.';
+    app.replaceChildren(p);
+  }
+});
