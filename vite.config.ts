@@ -46,8 +46,8 @@ export default defineConfig({
     VitePWA({
       injectRegister: 'script',
       // No update prompt exists yet, and 'prompt' left new builds waiting until every window was
-      // closed (iPadOS keeps Home Screen apps alive). autoUpdate activates on download; with the
-      // plain registration script nothing reloads, so the new build applies on the next launch.
+      // closed (iPadOS keeps Home Screen apps alive). With skipWaiting below a new build activates
+      // on download; the plain registration script never reloads, so it applies on the next launch.
       registerType: 'autoUpdate',
       includeAssets: ['icons/*.png', 'icons/*.svg', 'fonts/*.woff2'],
       manifest: {
@@ -71,6 +71,9 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,woff2,webmanifest}'],
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
+        // vite-plugin-pwa 2 only sets these for autoUpdate when injectRegister is 'auto'
+        skipWaiting: true,
+        clientsClaim: true,
       },
     }),
   ],
