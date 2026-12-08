@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { unwrap } from 'idb';
 import { openInkpadDB, type InkpadDB } from '../../src/storage/db';
 import { PageRepo, type SaveStatus } from '../../src/storage/repo';
 import { History } from '../../src/model/history';
@@ -142,5 +143,93 @@ describe('PageRepo', () => {
     const v = { notebookId: 'n', pageId: 'p', x: 10, y: -5, zoom: 2, pen: 'brush' as const };
     await repo.saveView(v);
     expect(await repo.loadView()).toEqual(v);
+  });
+});
+
+describe('PageRepo recovery', () => {
+  function abortingTransactions(target: InkpadDB, count: number) {
+    const real = target.transaction.bind(target);
+    let left = count;
+    return vi.spyOn(target, 'transaction').mockImplementation(((...args: Parameters<typeof real>) => {
+      const tx = real(...args);
+      if (left-- > 0) queueMicrotask(() => tx.abort());
+      // idb wraps the spy's return value; hand back the raw transaction so it isn't wrapped twice
+      return unwrap(tx) as unknown as typeof tx;
+    }) as typeof target.transaction);
+  }
+
+  it('reopens the database when the connection is lost and saves what was drawn', async () => {
+    const name = `test-${n++}`;
+    const db1 = await openInkpadDB(name);
+    const r = new PageRepo(db1, (s) => statuses.push(s), {
+      baseBackoffMs: 5,
+      reopen: () => openInkpadDB(name),
+    });
+    const { pageId } = await r.ensureDefaultNotebook();
+    db1.close(); // iOS: "Connection to Indexed Database server lost"
+    r.apply(pageId, { type: 'add', strokes: [{ ...stroke('s1'), pageId }] }, { entries: [], cursor: 0 });
+    await r.flush();
+    expect(statuses).toContain('error');
+    expect(statuses.at(-1)).toBe('saved');
+    expect((await r.loadStrokes(pageId)).map((s) => s.id)).toEqual(['s1']);
+  });
+
+  it('keeps write order when two in-flight writes both fail (add then undo stays undone)', async () => {
+    const r = new PageRepo(db, (s) => statuses.push(s), { baseBackoffMs: 5 });
+    const { pageId } = await r.ensureDefaultNotebook();
+    abortingTransactions(db, 2);
+    const s1 = { ...stroke('s1'), pageId };
+    r.apply(pageId, { type: 'add', strokes: [s1] }, { entries: [{ type: 'add', strokes: [s1] }], cursor: 1 });
+    r.apply(
+      pageId,
+      { type: 'remove', strokes: [s1] },
+      { entries: [{ type: 'add', strokes: [s1] }], cursor: 0 },
+    );
+    await r.flush();
+    expect(await r.loadStrokes(pageId)).toEqual([]);
+    expect((await r.loadHistory(pageId)).cursor).toBe(0);
+  });
+
+  it('replays a later successful write after an earlier failed one, so the newest undo record wins', async () => {
+    const r = new PageRepo(db, (s) => statuses.push(s), { baseBackoffMs: 5 });
+    const { pageId } = await r.ensureDefaultNotebook();
+    abortingTransactions(db, 1);
+    const s1 = { ...stroke('s1', 1), pageId };
+    const s2 = { ...stroke('s2', 2), pageId };
+    const a = { type: 'add' as const, strokes: [s1] };
+    const b = { type: 'add' as const, strokes: [s2] };
+    r.apply(pageId, a, { entries: [a], cursor: 1 });
+    r.apply(pageId, b, { entries: [a, b], cursor: 2 });
+    await r.flush();
+    expect((await r.loadStrokes(pageId)).map((s) => s.id)).toEqual(['s1', 's2']);
+    expect((await r.loadHistory(pageId)).cursor).toBe(2);
+  });
+
+  it('works without a database until one can be opened, then creates the page it wrote to', async () => {
+    const name = `test-${n++}`;
+    let attempts = 0;
+    const r = new PageRepo(null, (s) => statuses.push(s), {
+      baseBackoffMs: 5,
+      reopen: async () => {
+        if (attempts++ === 0) throw new Error('blocked');
+        return openInkpadDB(name);
+      },
+      onReconnect: (rr) => rr.ensurePage('nb', 'pg'),
+    });
+    r.apply('pg', { type: 'add', strokes: [{ ...stroke('s1'), pageId: 'pg' }] }, { entries: [], cursor: 0 });
+    expect(statuses).toContain('error');
+    await r.flush();
+    expect((await r.loadStrokes('pg')).map((s) => s.id)).toEqual(['s1']);
+    const fresh = await openInkpadDB(name);
+    expect((await fresh.get('notebooks', 'nb'))?.pageOrder).toEqual(['pg']);
+    expect(await fresh.get('pages', 'pg')).toBeTruthy();
+    fresh.close();
+  });
+
+  it('ensurePage adds a missing page to an existing notebook once', async () => {
+    const { notebookId } = await repo.ensureDefaultNotebook();
+    await repo.ensurePage(notebookId, 'extra');
+    await repo.ensurePage(notebookId, 'extra');
+    expect((await db.get('notebooks', notebookId))!.pageOrder.filter((p) => p === 'extra')).toHaveLength(1);
   });
 });
